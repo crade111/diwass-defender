@@ -97,6 +97,20 @@ html, body {
   color: var(--dedup);
 }
 
+.version-badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #fde047 !important;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 5px;
+  padding: 1px 5px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
 .brand-sub {
   font-size: 9.5px;
   color: var(--text-dim);
@@ -105,7 +119,7 @@ html, body {
 .hud-metrics {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 1;
   justify-content: center;
   min-width: 0;
@@ -114,11 +128,11 @@ html, body {
 .metric-card {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 4px 9px;
+  padding: 4px 7px;
   min-height: 36px;
   white-space: nowrap;
 }
@@ -142,6 +156,8 @@ html, body {
 
 .metric-value.money { color: #4ade80; }
 .metric-value.danger { color: #f87171; }
+.metric-value.pressure { color: #fbbf24; }
+.metric-value.pressure.extreme { color: #f87171; }
 
 .dedup-counter {
   margin-left: 4px;
@@ -517,6 +533,12 @@ body.phase-night .phase-badge {
   animation: none;
 }
 
+.event-pill.train {
+  background: rgba(6, 95, 70, 0.95);
+  border-color: #34d399;
+  animation: none;
+}
+
 .event-pill-title {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -547,10 +569,10 @@ body.phase-night .phase-badge {
 /* ==================== COMPACT TACTICAL STRIP ==================== */
 .tactical-strip {
   display: grid;
-  grid-template-columns: 1.25fr 1.05fr 0.95fr;
+  grid-template-columns: 1.15fr 1fr;
   gap: 10px;
-  padding: 8px 14px;
-  height: 148px;
+  padding: 7px 14px;
+  height: 132px;
   background: rgba(10, 16, 31, 0.96);
   border-top: 1px solid var(--border);
   flex-shrink: 0;

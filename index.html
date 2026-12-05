@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DIWASS FLOW — Visual Queue &amp; API-Key Strategy</title>
+  <title>DIWASS DEFENDER — Visual Queue &amp; API-Key Strategy</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e3a8a'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='6' fill='none' stroke='%23fbbf24' stroke-width='2'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='%23fbbf24'%3E%E2%98%85%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -14,7 +14,7 @@
       <div class="hud-brand">
         <div class="brand-badge">★</div>
         <div>
-          <h1>DIWASS <span>FLOW</span></h1>
+          <h1>DIWASS <span>DEFENDER</span> <span class="version-badge" id="game-version">v1.1</span></h1>
           <div class="brand-sub">EU Queue &amp; API-Key Visualizer</div>
         </div>
       </div>
@@ -52,7 +52,7 @@
 
         <div class="metric-card">
           <div>
-            <div class="metric-label">DOCS / DEDUP</div>
+            <div class="metric-label">DOCS</div>
             <div class="metric-value">
               <span id="hud-delivered">0</span>
               <span class="dedup-counter" id="hud-dedup" title="Gesparte Calls durch Deduplication">⚡0</span>
@@ -70,6 +70,13 @@
           </div>
         </div>
 
+        <div class="metric-card" title="Aktuelle Dokument-Frequenz (steigt im Endgame immer weiter!)">
+          <div>
+            <div class="metric-label">LAST</div>
+            <div class="metric-value pressure" id="hud-pressure">×1.0</div>
+          </div>
+        </div>
+
         <div class="metric-card">
           <div>
             <div class="metric-label">TIMEOUTS</div>
@@ -79,7 +86,7 @@
 
         <div class="metric-card sla-card" title="Niedrigste Firmen-SLA (0% = Game Over)">
           <div class="sla-top">
-            <span class="metric-label">MIN FIRMEN-SLA</span>
+            <span class="metric-label">MIN SLA</span>
             <span class="metric-value" id="hud-sla-text">100%</span>
           </div>
           <div class="bar-track">
@@ -165,14 +172,6 @@
             <div class="empty-msg">Noch keine aktiven Notifizierungen…</div>
           </div>
         </div>
-
-        <!-- LIVE TICKER -->
-        <div class="strip-panel panel-log">
-          <div class="strip-title">
-            <span>📡 LIVE-TICKER</span>
-          </div>
-          <div id="event-log" class="event-log"></div>
-        </div>
       </section>
     </main>
 
@@ -191,7 +190,7 @@
     <div class="modal">
       <div class="modal-header">
         <span class="brand-badge">★</span>
-        <h2>Willkommen bei DIWASS FLOW</h2>
+        <h2>Willkommen bei DIWASS DEFENDER</h2>
       </div>
       <p class="modal-intro">
         Steuere den Datenfluss durch den <strong>EU-DIWASS-Engpass</strong>:
@@ -204,8 +203,9 @@
           <h3>📄 Formen auf der Karte</h3>
           <ul>
             <li><span class="tag tag-annex">● ANNEX VII</span> Grüne Kapsel – blitzschnell, aber <strong>kurzer Timeout</strong>!</li>
-            <li><span class="tag tag-movement">■ MOVEMENT</span> Oranger Würfel – langsam, gehört zu einer Notifizierung.</li>
-            <li><span class="tag tag-notif">⬡ NOTIFIZIERUNG</span> Goldenes Sechseck – <strong>×3/×4 Fan-Out</strong>, wird mit jedem Movement immer langsamer! Überschreitet sie das <strong>Action-Timeout</strong> → <code>504 RE-QUEUE</code>!</li>
+            <li><span class="tag tag-movement">■ MOVEMENT</span> Durchläuft 4 Phasen: <strong>Anmelden → Moving (1–2×) → Received → Completion</strong> (danach fertig + Bonus!).</li>
+            <li><span class="tag tag-notif">⬡ NOTIFIZIERUNG</span> Goldenes Sechseck – wird pro Movement langsamer; über <strong>Action-Timeout</strong> → <code>504 RE-QUEUE</code>!</li>
+            <li><strong>×2 bis ×5 Multiplikator:</strong> Steht direkt am Dokument – mehr Beteiligte = schwerer &amp; größerer Fan-Out!</li>
           </ul>
         </div>
         <div class="modal-card">

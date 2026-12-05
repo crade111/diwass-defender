@@ -1,4 +1,4 @@
-# DIWASS FLOW
+# DIWASS DEFENDER
 
 Ein kleines satirisches Browser-Strategiespiel rund um den EU-DIWASS-Engpass: Mehrere spezialisierte Firmen teilen sich knappe API-Keys (1 Call gleichzeitig), DIWASS multipliziert Nachrichten an alle beteiligten Operatoren, Notifizierungen blähen sich mit jedem Movement auf, und die EU ändert regelmäßig das XSD-Schema.
 

@@ -2,6 +2,8 @@
   'use strict';
 
   // ==================== CONFIGURATION ====================
+  const GAME_VERSION = 'v1.1';
+
   const DOC_TYPES = {
     annex: {
       code: 'ANNEX VII',
@@ -13,32 +15,40 @@
       timeoutSec: 28,
       reward: 24,
       minParticipants: 2,
-      maxParticipants: 2,
+      maxParticipants: 4, // Simple ×2 up to complex ×4 Annex VII!
     },
     movement: {
       code: 'MOVEMENT',
       short: 'MOV',
       color: '#f97316',
       glow: 'rgba(249, 115, 22, 0.75)',
-      baseCallSec: 3.1,
-      simSeconds: 145,
+      baseCallSec: 2.9,
+      simSeconds: 140,
       timeoutSec: 46,
       reward: 48,
       minParticipants: 2,
-      maxParticipants: 3,
+      maxParticipants: 4,
     },
     notif: {
       code: 'NOTIFIZIERUNG',
       short: 'NOTIF',
       color: '#eab308',
       glow: 'rgba(234, 179, 8, 0.8)',
-      baseCallSec: 5.4,
-      simSeconds: 299,
+      baseCallSec: 5.2,
+      simSeconds: 295,
       timeoutSec: 72,
       reward: 95,
-      minParticipants: 3,
-      maxParticipants: 4,
+      minParticipants: 2,
+      maxParticipants: 5, // Can involve up to 5 operators!
     },
+  };
+
+  // Authentic DIWASS Movement lifecycle phases
+  const MOVEMENT_PHASE_LABELS = {
+    ANMELDEN: { short: 'ANM', label: 'Anmelden (Pre-Notif)' },
+    MOVING: { short: 'MOV', label: 'Moving (Transit)' },
+    RECEIVED: { short: 'REC', label: 'Received (Annahme)' },
+    COMPLETION: { short: 'END', label: 'Completion (Abschluss)' },
   };
 
   // Multi-level Central System Upgrades (Lv 0 -> 3) with 10–28s implementation time!
@@ -492,6 +502,8 @@
       ],
 
       notifications: [],
+      movements: {},       // { [docId]: { docId, parentNotifId, participants, stages, stageIdx, deliveredForStage: [], nextPhaseIn: 0, completed: false } }
+      trainQueues: [],     // Scheduled rapid 20-wagon Annex VII train spawns & synchronized update waves!
       crossKeyCache: {}, // { [docId]: expiresAtElapsed } for Deduplication Lv.3 (MAX)
       logs: [],
       alertMsg: '',
@@ -527,7 +539,23 @@
     const disc = [1.0, 1.0, 0.80, 0.60][lvl('rebalance')] ?? 0.60;
     return Math.round(base * disc);
   }
-  function getMaxQueueCapacity() { return 18 + ([0, 0, 3, 6][lvl('rebalance')] ?? 6); }
+  function getMaxQueueCapacity() { return 22 + ([0, 0, 4, 8][lvl('rebalance')] ?? 8); }
+  function getEndgamePressure() {
+    // Continuous endless pressure ramp: Day 1 ~1.0x, Day 2 ~1.28x, Day 3 ~1.65x, Day 4 ~2.15x, Day 5+ keeps climbing!
+    const dayProgress = Math.max(0, (state.dayCount - 1) + (state.timeOfDay - 8 / 24));
+    const base = 1 + dayProgress * 0.28 + Math.pow(Math.max(0, dayProgress - 1.5), 1.45) * 0.18;
+    // Extra endgame push once player has heavily leveled skills
+    const totalLvls = Object.values(state.levels).reduce((a, b) => a + b, 0);
+    const skillBonus = totalLvls >= 14 ? (totalLvls - 13) * 0.06 : 0;
+    return Math.max(1.0, base + skillBonus);
+  }
+  function getDocComplexityMult(participantCount) {
+    // Fewer participants (×2) = simpler/faster; more participants (×4/×5) = heavier/slower!
+    if (participantCount <= 2) return 0.85;
+    if (participantCount === 3) return 1.05;
+    if (participantCount === 4) return 1.28;
+    return 1.48;
+  }
   function getTimeoutBonus(type) {
     const circuitMult = [1.0, 1.20, 1.40, 1.65][lvl('circuit')] ?? 1.65;
     const annexMult = type === 'annex' ? ([1.0, 1.30, 1.65, 2.0][lvl('annex_timeout')] ?? 2.0) : 1.0;
@@ -599,7 +627,18 @@
   function pickRandom(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
   function pickParticipants(senderId, minCount, maxCount) {
-    const count = Math.min(state.operators.length, minCount + Math.floor(Math.random() * (maxCount - minCount + 1)));
+    const capMax = Math.min(state.operators.length, maxCount);
+    const capMin = Math.min(capMax, minCount);
+    // Weighted toward simpler ×2/×3 early, shifting toward complex ×4/×5 as Endgame pressure climbs!
+    const pressure = getEndgamePressure();
+    let count = capMin;
+    const r = Math.random();
+    if (capMax >= 5 && r < Math.min(0.32, 0.08 * pressure)) count = 5;
+    else if (capMax >= 4 && r < Math.min(0.58, 0.22 * pressure)) count = 4;
+    else if (capMax >= 3 && r < 0.72) count = 3;
+    else count = capMin;
+    count = Math.max(capMin, Math.min(capMax, count));
+
     const set = new Set([senderId]);
     const pool = state.operators.map((o) => o.id).filter((id) => id !== senderId);
     while (set.size < count && pool.length > 0) {
@@ -685,6 +724,24 @@
       ? [...opts.participants]
       : pickParticipants(sender.id, cfg.minParticipants, cfg.maxParticipants);
 
+    let phase = opts.phase || (type === 'movement' ? 'ANMELDEN' : type === 'annex' ? (isUpdate ? 'UPDATE' : 'ANLAGE') : 'ANTRAG');
+
+    // Register multi-phase Movement lifecycle: ANMELDEN -> MOVING (1-2x) -> RECEIVED -> COMPLETION!
+    if (type === 'movement' && !state.movements[docId]) {
+      const movingSteps = Math.random() < 0.55 ? ['MOVING', 'MOVING'] : ['MOVING'];
+      state.movements[docId] = {
+        docId,
+        parentNotifId: opts.parentNotifId || null,
+        participants,
+        stages: ['ANMELDEN', ...movingSteps, 'RECEIVED', 'COMPLETION'],
+        stageIdx: 0,
+        deliveredForStage: [],
+        nextPhaseIn: 0,
+        completed: false,
+      };
+      phase = 'ANMELDEN';
+    }
+
     const maxTimeout = Math.round(cfg.timeoutSec * getTimeoutBonus(type));
 
     const job = {
@@ -693,6 +750,8 @@
       type,
       direction: 'OUT',
       isUpdate,
+      phase,
+      multiplier: participants.length,
       operatorId: sender.id,
       participants,
       parentNotifId: opts.parentNotifId || null,
@@ -728,6 +787,7 @@
     if (opPos && keyPos) {
       spawnPacket(opPos.rightX, opPos.outY, keyPos.pipeLeftX, keyPos.sendY, type, { duration: 0.42, isUpdate });
     }
+    return docId;
   }
 
   function spawnDocumentForOperator(op) {
@@ -748,15 +808,18 @@
         state.notifications.find((n) => n.active && !n.closed && n.participants.includes(op.id)) ||
         state.notifications.find((n) => n.active && !n.closed);
       if (targetNotif) {
-        const isUpdate = Math.random() < 0.35 && targetNotif.movementsSpawned > 0;
+        // Spawn a brand-new Movement starting in phase ANMELDEN (subsequent phases run automatically!)
+        const partCount = Math.min(state.operators.length, Math.max(2, targetNotif.participants.length - (Math.random() < 0.4 ? 1 : 0)));
+        const participants = targetNotif.participants.includes(op.id)
+          ? targetNotif.participants.slice(0, partCount)
+          : [op.id, ...targetNotif.participants.slice(0, Math.max(1, partCount - 1))];
         createOutboundDocument('movement', {
           senderId: op.id,
-          participants: targetNotif.participants.includes(op.id)
-            ? targetNotif.participants.slice(0, Math.min(3, targetNotif.participants.length))
-            : [op.id, ...targetNotif.participants.slice(0, 2)],
+          participants,
           parentNotifId: targetNotif.docId,
-          movIndex: isUpdate ? Math.max(1, targetNotif.movementsSpawned) : ++targetNotif.movementsSpawned,
-          isUpdate,
+          movIndex: ++targetNotif.movementsSpawned,
+          isUpdate: false,
+          phase: 'ANMELDEN',
         });
         return;
       }
@@ -809,13 +872,63 @@
     renderUI();
   }
 
-  // ==================== EU CRISIS EVENTS ====================
+  // ==================== EU CRISIS EVENTS (INCL. 20-ANNEX-VII FREIGHT TRAIN!) ====================
+  function triggerFreightTrainEvent() {
+    // Prefer an Annex-VII oriented operator for the 20-wagon freight train!
+    const annexOps = state.operators.filter((o) => o.weights.annex >= 0.5);
+    const op = annexOps.length ? pickRandom(annexOps) : pickRandom(state.operators);
+    const trainId = Math.floor(10 + Math.random() * 89);
+    const wagonCount = 20;
+    const trainDocs = [];
+    const participants = pickParticipants(op.id, 2, Math.min(3, state.operators.length));
+
+    // Phase 1: 20 Annex VII created nearly simultaneously (staggered over ~3.6s like wagons rolling in!)
+    for (let i = 1; i <= wagonCount; i++) {
+      const docId = `ZUG${trainId}-A7.${String(i).padStart(2, '0')}`;
+      trainDocs.push(docId);
+      state.trainQueues.push({
+        delay: (i - 1) * 0.18,
+        docId,
+        senderId: op.id,
+        participants,
+        isUpdate: false,
+        phase: 'ANLAGE',
+      });
+    }
+    // Phase 2: ~11s later, all 20 Annex VII get updated nearly simultaneously!
+    for (let i = 1; i <= wagonCount; i++) {
+      state.trainQueues.push({
+        delay: 11.5 + (i - 1) * 0.20,
+        docId: trainDocs[i - 1],
+        senderId: op.id,
+        participants,
+        isUpdate: true,
+        phase: 'UPDATE',
+      });
+    }
+
+    state.activeEvent = { type: 'train', duration: 16, remaining: 16, opId: op.id, wagons: wagonCount, trainId };
+    playSfx('split');
+    const pos = layout.operators[op.id];
+    if (pos) {
+      spawnRing(pos.cx, pos.cy, '#10b981', 75, 0.8);
+      spawnFloat(pos.rightX + 24, pos.cy - 16, `🚂 ZUG #${trainId}: 20× ANNEX VII!`, '#34d399');
+    }
+    addLog(`🚂 GÜTERZUG #${trainId} bei OP-${op.id} ${op.name}: 20× Annex VII angelegt (Update-Welle in 11s)!`, 'warn');
+    showAlert(`🚂 GÜTERZUG-ANKUNFT bei OP-${op.id}: 20× Annex VII (+ Update-Welle in 11s)!`, 'danger', 7);
+  }
+
   function triggerRandomEuEvent() {
     if (state.activeEvent) return;
-    const pool = ['maintenance', 'rush', 'audit'];
+    // Higher chance for Freight Train as Endgame progresses!
+    const pool = state.dayCount >= 2
+      ? ['train', 'train', 'maintenance', 'rush', 'audit']
+      : ['train', 'maintenance', 'rush', 'audit'];
     const type = pickRandom(pool);
 
-    if (type === 'maintenance') {
+    if (type === 'train') {
+      triggerFreightTrainEvent();
+    } else if (type === 'maintenance') {
       state.activeEvent = { type: 'maintenance', duration: 9, remaining: 9 };
       playSfx('error');
       addLog('🔧 EU-WARTUNGSFENSTER (9s): DIWASS nimmt vorübergehend keine Calls entgegen!', 'bad');
@@ -883,8 +996,8 @@
         if (notif && !notif.closed) notif.status = `FAN-OUT ×${fanCount}`;
       }
 
-      // Movement on a Notification -> steadily slows down future Notification queries (no hard cap!)
-      if (call.type === 'movement' && call.parentNotifId) {
+      // Movement on a Notification -> counts once on ANMELDEN (new movement) to bloat parent Notification!
+      if (call.type === 'movement' && call.parentNotifId && call.phase === 'ANMELDEN') {
         const notif = getNotifByDocId(call.parentNotifId);
         if (notif && !notif.closed) {
           notif.movementsCount++;
@@ -940,6 +1053,8 @@
           type: call.type,
           direction: 'IN',
           isUpdate: call.isUpdate,
+          phase: call.phase,
+          multiplier: call.participants.length,
           operatorId: opId,
           participants: call.participants,
           parentNotifId: call.parentNotifId,
@@ -1034,6 +1149,27 @@
               notif.nextMovementIn = 7;
               notif.status = 'AKTIV (×1.0 Latenz)';
               addLog(`📦 ${notif.docId} aktiv! Laufende Movements blähen sie ab jetzt auf.`, 'good');
+            }
+          }
+        }
+
+        // Advance Movement Lifecycle: ANMELDEN -> MOVING (1-2x) -> RECEIVED -> COMPLETION -> DONE!
+        if (call.type === 'movement' && state.movements[call.docId]) {
+          const mov = state.movements[call.docId];
+          if (!mov.completed && mov.stages[mov.stageIdx] === call.phase && !mov.deliveredForStage.includes(opId)) {
+            mov.deliveredForStage.push(opId);
+            if (mov.deliveredForStage.length >= mov.participants.length) {
+              if (mov.stageIdx >= mov.stages.length - 1) {
+                mov.completed = true;
+                const bonus = 35 + mov.participants.length * 10;
+                state.money += bonus;
+                if (keyPos) spawnFloat(keyPos.gateX, keyPos.cy - 54, `✅ ${mov.docId} COMPLETION (+€${bonus})`, '#4ade80');
+                addLog(`✅ ${mov.docId} abgeschlossen (Completion)! +€${bonus} Abschluss-Bonus.`, 'good');
+              } else {
+                mov.stageIdx++;
+                mov.deliveredForStage = [];
+                mov.nextPhaseIn = 4.5 + Math.random() * 3.5;
+              }
             }
           }
         }
@@ -1184,11 +1320,13 @@
 
     const cfg = DOC_TYPES[job.type];
     const bloatMult = job.type === 'notif' ? getNotifBloatMultiplier(job.docId) : 1.0;
+    const complexityMult = getDocComplexityMult(job.participants ? job.participants.length : 2);
     const duration =
       cfg.baseCallSec *
       getLatencyMultiplier() *
       getGlobalSpeedMultiplier() *
       getDocSpeedMultiplier(job.type) *
+      complexityMult *
       bloatMult;
 
     let willStallAt = -1;
@@ -1265,7 +1403,7 @@
       }
     }
 
-    // 3. EU Crisis Events
+    // 3. EU Crisis Events (faster cadence in Endgame!)
     if (state.activeEvent) {
       state.activeEvent.remaining -= simDt;
       if (state.activeEvent.remaining <= 0) {
@@ -1281,7 +1419,8 @@
       state.nextEventIn -= simDt;
       if (state.nextEventIn <= 0) {
         triggerRandomEuEvent();
-        state.nextEventIn = 52 + Math.random() * 20;
+        const p = getEndgamePressure();
+        state.nextEventIn = Math.max(22, (50 + Math.random() * 18) / Math.sqrt(p));
       }
     }
 
@@ -1360,31 +1499,66 @@
       }
     }
 
-    // 6. Per-Operator Specialized Spawning
+    // 6. Per-Operator Specialized Spawning (Scales continuously with Endgame Pressure!)
     const rushOpId = state.activeEvent && state.activeEvent.type === 'rush' ? state.activeEvent.opId : null;
+    const pressure = getEndgamePressure();
     state.operators.forEach((op) => {
-      const rate = op.id === rushOpId ? 2.1 : 1.0;
+      const rate = (op.id === rushOpId ? 2.1 : 1.0) * pressure;
       op.nextSpawnIn -= simDt * rate;
       if (op.nextSpawnIn <= 0) {
         spawnDocumentForOperator(op);
-        const dayFactor = Math.max(0.72, 1 - (state.dayCount - 1) * 0.06);
-        const phaseFactor = state.isNight ? 1.18 : 0.94;
-        op.nextSpawnIn = op.baseIntervalSec * dayFactor * phaseFactor * (0.82 + Math.random() * 0.36);
+        const phaseFactor = state.isNight ? 1.15 : 0.94;
+        op.nextSpawnIn = op.baseIntervalSec * phaseFactor * (0.82 + Math.random() * 0.36);
       }
     });
 
-    // 7. Ongoing Movements from active Notifications
+    // 6b. Freight Train 20-Annex-VII Wagons & Synchronized Update Wave!
+    for (let i = state.trainQueues.length - 1; i >= 0; i--) {
+      const tw = state.trainQueues[i];
+      tw.delay -= simDt;
+      if (tw.delay <= 0) {
+        state.trainQueues.splice(i, 1);
+        createOutboundDocument('annex', {
+          docId: tw.docId,
+          senderId: tw.senderId,
+          participants: tw.participants,
+          isUpdate: tw.isUpdate,
+          phase: tw.phase,
+        });
+      }
+    }
+
+    // 6c. Movement Lifecycle Phase Transitions (ANMELDEN -> MOVING -> RECEIVED -> COMPLETION)
+    Object.values(state.movements).forEach((mov) => {
+      if (mov.completed || mov.nextPhaseIn <= 0) return;
+      mov.nextPhaseIn -= simDt;
+      if (mov.nextPhaseIn <= 0) {
+        const nextPhase = mov.stages[mov.stageIdx];
+        const senderId = pickRandom(mov.participants);
+        createOutboundDocument('movement', {
+          docId: mov.docId,
+          senderId,
+          participants: mov.participants,
+          parentNotifId: mov.parentNotifId,
+          isUpdate: true,
+          phase: nextPhase,
+        });
+      }
+    });
+
+    // 7. Ongoing Movements from active Notifications (speeds up slightly in Endgame)
     state.notifications.forEach((notif) => {
       if (!notif.active || notif.closed) return;
-      notif.nextMovementIn -= simDt;
+      notif.nextMovementIn -= simDt * Math.min(2.2, 0.85 + pressure * 0.25);
       if (notif.nextMovementIn <= 0) {
-        notif.nextMovementIn = 12 + Math.random() * 6;
+        notif.nextMovementIn = 13 + Math.random() * 6;
         createOutboundDocument('movement', {
           senderId: pickRandom(notif.participants),
-          participants: notif.participants.slice(0, Math.min(3, notif.participants.length)),
+          participants: notif.participants.slice(0, Math.min(4, notif.participants.length)),
           parentNotifId: notif.docId,
           movIndex: ++notif.movementsSpawned,
           isUpdate: false,
+          phase: 'ANMELDEN',
         });
       }
     });
@@ -1975,6 +2149,20 @@
       ctx.fillText(opts.isUpdate ? '↻' : '+', bx, by + 0.3);
     }
 
+    // Per-Document Participant Multiplier badge (×2..×5) in upper-left corner!
+    if (opts.multiplier && opts.multiplier >= 2) {
+      const mx = cx - size * 1.05;
+      const my = cy - size * 0.85;
+      ctx.fillStyle = opts.multiplier >= 4 ? '#b91c1c' : opts.multiplier === 3 ? '#b45309' : '#1e293b';
+      drawRoundedRect(mx - 6, my - 4.5, 12, 9, 3);
+      ctx.fill();
+      ctx.fillStyle = opts.multiplier >= 4 ? '#fecaca' : opts.multiplier === 3 ? '#fde68a' : '#cbd5e1';
+      ctx.font = '800 6.8px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`×${opts.multiplier}`, mx, my + 0.3);
+    }
+
     ctx.restore();
   }
 
@@ -2287,9 +2475,10 @@
 
           ctx.save();
           if (held) ctx.globalAlpha = 0.45;
+          const mult = job.multiplier || (job.participants ? job.participants.length : 2);
           drawDocToken(tx, ty, job.type, isHover ? 9.5 : 7.8, {
             urgent, pinned: job.pinned, bloat, hover: isHover,
-            isUpdate: job.isUpdate, showKindBadge: true, label: job.operatorId,
+            isUpdate: job.isUpdate, showKindBadge: true, multiplier: mult, label: job.operatorId,
           });
 
           const bw = 16;
@@ -2299,12 +2488,18 @@
           ctx.fillRect(tx - bw / 2, ty + lh * 0.38, bw * pct, 2.5);
           ctx.restore();
 
+          const phaseInfo = job.phase && MOVEMENT_PHASE_LABELS[job.phase]
+            ? ` · Phase: <strong>${MOVEMENT_PHASE_LABELS[job.phase].label}</strong>`
+            : job.phase ? ` · ${job.phase}` : '';
+          const compMult = getDocComplexityMult(mult);
+          const compLabel = mult >= 4 ? 'Schwer' : mult === 3 ? 'Mittel' : 'Einfach';
+
           layout.hitTargets.push({
             kind: 'job',
             keyId: key.id,
             jobId: job.id,
             x: tx - 13, y: ty - lh / 2, w: 26, h: lh,
-            tooltip: `<strong>${job.docId}</strong> · ${job.isUpdate ? '<span style="color:#38bdf8">↻ UPDATE</span>' : '<span style="color:#4ade80">+ NEU</span>'}<br>${isSend ? '↑ VERSAND (OUT)' : '↓ DIWASS-POLL (IN)'} · OP-${job.operatorId}${bloat > 1.05 ? ` · 🐘×${bloat.toFixed(1)}` : ''}<br>Timeout: <strong>${Math.ceil(job.timeout)}s</strong><br><span style="color:#38bdf8">Linksklick: Vorziehen 📌</span> · <span style="color:#fca5a5">Rechtsklick: Drop (-${DOC_DROP_SLA_PENALTY}% SLA)</span>`,
+            tooltip: `<strong>${job.docId}</strong> · ${job.isUpdate ? '<span style="color:#38bdf8">↻ UPDATE</span>' : '<span style="color:#4ade80">+ NEU</span>'}${phaseInfo}<br>Beteiligte: <strong>×${mult} (${compLabel}, ×${compMult.toFixed(2)} Dauer)</strong> · OP-${job.operatorId}${bloat > 1.05 ? ` · 🐘×${bloat.toFixed(1)}` : ''}<br>Timeout: <strong>${Math.ceil(job.timeout)}s</strong><br><span style="color:#38bdf8">Linksklick: Vorziehen 📌</span> · <span style="color:#fca5a5">Rechtsklick: Drop (-${DOC_DROP_SLA_PENALTY}% SLA)</span>`,
           });
         }
 
@@ -2570,10 +2765,16 @@
       patchBtn.textContent = `PATCH ${costTxt} (5s)`;
     }
 
+    document.getElementById('game-version').textContent = GAME_VERSION;
     document.getElementById('hud-money').textContent = `€ ${state.money}`;
     document.getElementById('hud-delivered').textContent = state.delivered;
     document.getElementById('hud-dedup').textContent = `⚡${state.dedupSaved}`;
     document.getElementById('hud-timeouts').textContent = state.timeouts;
+
+    const pVal = getEndgamePressure();
+    const pEl = document.getElementById('hud-pressure');
+    pEl.textContent = `×${pVal.toFixed(2)}`;
+    pEl.classList.toggle('extreme', pVal >= 2.0);
 
     document.getElementById('op-count').textContent = state.operators.length;
     document.getElementById('next-op-hint').textContent = state.pendingOnboarding
@@ -2646,9 +2847,15 @@
       pill.classList.add('hidden');
       return;
     }
-    pill.classList.remove('hidden', 'audit', 'rush');
+    pill.classList.remove('hidden', 'audit', 'rush', 'train');
     const sec = Math.max(1, Math.ceil(ev.remaining));
-    if (ev.type === 'maintenance') {
+    if (ev.type === 'train') {
+      pill.classList.add('train');
+      const op = getOperator(ev.opId);
+      document.getElementById('event-pill-icon').textContent = '🚂';
+      document.getElementById('event-pill-title').textContent = `GÜTERZUG #${ev.trainId}: ${ev.wagons}× ANNEX VII (OP-${ev.opId})`;
+      document.getElementById('event-pill-sub').textContent = `${op ? op.name : ''} · Anlage + Update-Welle · noch ${sec}s`;
+    } else if (ev.type === 'maintenance') {
       document.getElementById('event-pill-icon').textContent = '🔧';
       document.getElementById('event-pill-title').textContent = 'DIWASS WARTUNGSFENSTER';
       document.getElementById('event-pill-sub').textContent = `Calls pausiert · noch ${sec}s`;
@@ -2777,10 +2984,12 @@
   }
 
   function renderLogStrip() {
+    const el = document.getElementById('event-log');
+    if (!el) return;
     const sig = state.logs.slice(0, 10).map((l) => l.time + l.text).join('|');
     if (sig === lastSigs.log) return;
     lastSigs.log = sig;
-    document.getElementById('event-log').innerHTML = state.logs
+    el.innerHTML = state.logs
       .slice(0, 10)
       .map((l) => `<div class="log-entry ${l.level}">[${l.time}] ${l.text}</div>`)
       .join('');
