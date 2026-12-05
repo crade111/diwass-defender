@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DIWASS FLOW — Visual Queue &amp; API-Key Strategy</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e3a8a'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='6' fill='none' stroke='%23fbbf24' stroke-width='2'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='%23fbbf24'%3E%E2%98%85%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="phase-day">
+  <div id="app">
+    <!-- TOP HUD -->
+    <header class="hud">
+      <div class="hud-brand">
+        <div class="brand-badge">★</div>
+        <div>
+          <h1>DIWASS <span>FLOW</span></h1>
+          <div class="brand-sub">EU Queue &amp; API-Key Visualizer</div>
+        </div>
+      </div>
+
+      <div class="hud-metrics">
+        <div class="metric-card" title="Tag/Nacht-Zyklus">
+          <div class="day-dial" id="day-dial"><span id="day-icon">☀️</span></div>
+          <div>
+            <div class="metric-label" id="day-label">TAG 1 · 08:00</div>
+            <div class="metric-value phase-badge" id="phase-badge">TAG: LANGSAM (×2.0)</div>
+          </div>
+        </div>
+
+        <div class="metric-card schema-card" id="schema-card" title="Aktuelles EU-DIWASS XSD-Schema (10s Vorankündigung, 5s Patch-Zeit)">
+          <div>
+            <div class="metric-label" id="schema-label">EU SCHEMA</div>
+            <div class="metric-value">
+              <span id="eu-schema">v2.3</span>
+              <span class="schema-sep">/</span>
+              <span id="local-schema" class="schema-ok">v2.3</span>
+            </div>
+            <div class="schema-patch-bar hidden" id="schema-patch-bar">
+              <div class="schema-patch-fill" id="schema-patch-fill" style="width: 0%"></div>
+            </div>
+          </div>
+          <button id="btn-patch-schema" class="btn-patch hidden">PATCH €25</button>
+        </div>
+
+        <div class="metric-card">
+          <div>
+            <div class="metric-label">BUDGET</div>
+            <div class="metric-value money" id="hud-money">€ 180</div>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div>
+            <div class="metric-label">DOCS / DEDUP</div>
+            <div class="metric-value">
+              <span id="hud-delivered">0</span>
+              <span class="dedup-counter" id="hud-dedup" title="Gesparte Calls durch Deduplication">⚡0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div>
+            <div class="metric-label">FIRMEN</div>
+            <div class="metric-value">
+              <span id="op-count">4</span>
+              <span class="next-op-chip" id="next-op-hint">+1 in 44s</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div>
+            <div class="metric-label">TIMEOUTS</div>
+            <div class="metric-value danger" id="hud-timeouts">0</div>
+          </div>
+        </div>
+
+        <div class="metric-card sla-card" title="Niedrigste Firmen-SLA (0% = Game Over)">
+          <div class="sla-top">
+            <span class="metric-label">MIN FIRMEN-SLA</span>
+            <span class="metric-value" id="hud-sla-text">100%</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill sla-fill" id="hud-sla-bar" style="width: 100%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <button id="btn-sound" class="icon-btn active" title="Sound-Effekte an/aus">🔊</button>
+        <button id="btn-pause" class="icon-btn" title="Pause / Weiter (Leertaste)">⏸</button>
+        <button id="btn-speed" class="icon-btn" title="Geschwindigkeit umschalten">1×</button>
+        <button id="btn-help" class="icon-btn" title="Spielregeln">?</button>
+        <button id="btn-restart" class="icon-btn" title="Neu starten">↻</button>
+      </div>
+    </header>
+
+    <!-- ALERT BANNER -->
+    <div id="alert-banner" class="alert-banner hidden">
+      <span id="alert-text"></span>
+    </div>
+
+    <!-- MAIN VISUAL STAGE -->
+    <main class="stage-wrap">
+      <!-- 60 FPS INTERACTIVE FLOW CANVAS -->
+      <section class="canvas-stage" id="canvas-stage">
+        <canvas id="flow-canvas"></canvas>
+
+        <!-- Minimal floating legend overlay -->
+        <div class="canvas-legend">
+          <span><i class="dot dot-send"></i> ↑ Versand</span>
+          <span><i class="dot dot-poll"></i> ↓ Polling</span>
+          <span><i class="dot dot-annex"></i> A7</span>
+          <span><i class="dot dot-mov"></i> MOV</span>
+          <span><i class="dot dot-notif"></i> NOTIF</span>
+          <span><b class="badge-new">+</b> Neu · <b class="badge-upd">↻</b> Update</span>
+          <span class="legend-tip">💡 Linksklick = Vorziehen · Rechtsklick = Drop (-SLA)</span>
+        </div>
+
+        <!-- Floating Firm Onboarding Choice Card -->
+        <div id="onboarding-card" class="onboarding-card hidden">
+          <div class="onb-header">
+            <span class="onb-badge">🏢 NEUER KUNDE</span>
+            <span class="onb-timer" id="onb-timer">18s</span>
+          </div>
+          <div class="onb-title" id="onb-title">BioPapier GmbH</div>
+          <div class="onb-meta" id="onb-meta">⚡ Annex-Flut · Vol: Sehr Hoch · +€75 Bonus</div>
+          <div class="onb-prompt">Auf welchen API-Key registrieren?</div>
+          <div class="onb-actions" id="onb-actions"></div>
+        </div>
+
+        <!-- Floating Active EU Crisis Event Pill -->
+        <div id="event-pill" class="event-pill hidden">
+          <span id="event-pill-icon">🔧</span>
+          <div>
+            <div class="event-pill-title" id="event-pill-title">DIWASS WARTUNG</div>
+            <div class="event-pill-sub" id="event-pill-sub">Noch 8s…</div>
+          </div>
+        </div>
+
+        <!-- Hover tooltip -->
+        <div id="canvas-tooltip" class="canvas-tooltip hidden"></div>
+      </section>
+
+      <!-- COMPACT TACTICAL STRIP BELOW CANVAS -->
+      <section class="tactical-strip">
+        <!-- API-KEY CONTROLS -->
+        <div class="strip-panel panel-keys">
+          <div class="strip-title">
+            <span>🔑 API-KEY STEUERUNG &amp; SPLIT</span>
+            <span class="pill-hint" id="rebalance-hint">🔒 Rebalancer via Upgrade</span>
+          </div>
+          <div id="key-controls-bar" class="key-controls-bar"></div>
+        </div>
+
+        <!-- ACTIVE NOTIFICATIONS & BLOAT -->
+        <div class="strip-panel panel-notifs">
+          <div class="strip-title">
+            <span>📦 NOTIFIZIERUNGEN (CALL-TIMEOUT)</span>
+            <span class="panel-count" id="notif-count">0</span>
+          </div>
+          <div id="notifications-list" class="notifications-list">
+            <div class="empty-msg">Noch keine aktiven Notifizierungen…</div>
+          </div>
+        </div>
+
+        <!-- LIVE TICKER -->
+        <div class="strip-panel panel-log">
+          <div class="strip-title">
+            <span>📡 LIVE-TICKER</span>
+          </div>
+          <div id="event-log" class="event-log"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- BOTTOM UPGRADE DOCK WITH TABS -->
+    <footer class="dock">
+      <div class="dock-tabs">
+        <button id="tab-central" class="dock-tab active" data-tab="central">⚙️ ZENTRALSYSTEM</button>
+        <button id="tab-docs" class="dock-tab" data-tab="docs">📄 DOKUMENT-SKILLS</button>
+      </div>
+      <div class="upgrades-grid" id="upgrades-grid"></div>
+    </footer>
+  </div>
+
+  <!-- START / HELP MODAL -->
+  <div id="modal-overlay" class="modal-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="brand-badge">★</span>
+        <h2>Willkommen bei DIWASS FLOW</h2>
+      </div>
+      <p class="modal-intro">
+        Steuere den Datenfluss durch den <strong>EU-DIWASS-Engpass</strong>:
+        Spezialisierte Firmen teilen sich knappe <strong>API-Keys</strong> (nur 1 Call gleichzeitig!),
+        DIWASS <strong>multipliziert</strong> jedes Dokument an alle Beteiligten, und abgelaufene Calls spülen per <strong>Timeout</strong> zurück in die Queue!
+      </p>
+
+      <div class="modal-grid">
+        <div class="modal-card">
+          <h3>📄 Formen auf der Karte</h3>
+          <ul>
+            <li><span class="tag tag-annex">● ANNEX VII</span> Grüne Kapsel – blitzschnell, aber <strong>kurzer Timeout</strong>!</li>
+            <li><span class="tag tag-movement">■ MOVEMENT</span> Oranger Würfel – langsam, gehört zu einer Notifizierung.</li>
+            <li><span class="tag tag-notif">⬡ NOTIFIZIERUNG</span> Goldenes Sechseck – <strong>×3/×4 Fan-Out</strong>, wird mit jedem Movement immer langsamer! Überschreitet sie das <strong>Action-Timeout</strong> → <code>504 RE-QUEUE</code>!</li>
+          </ul>
+        </div>
+        <div class="modal-card">
+          <h3>🎮 Direkt auf dem Spielfeld klicken</h3>
+          <ul>
+            <li><strong>Dokument in Queue anklicken:</strong> Zieht es per Pin 📌 nach ganz vorne!</li>
+            <li><strong>Roten API-Key anklicken:</strong> Löst <code>5-Min-Hänger</code> sofort (Kick/Retry).</li>
+            <li><strong>✂️ Split am API-Key:</strong> Trennt Annex-Flut &amp; schwere Notifs auf neue API-Keys!</li>
+            <li><strong>Rechtsklick auf Token / Key:</strong> Wirft ein zu dickes Dokument bewusst aus der Queue (kostet aber <strong>Firmen-SLA</strong>)!</li>
+            <li><strong>Game Over:</strong> Wenn eine API-Key-Queue voll überläuft oder eine Firmen-SLA auf <strong>0%</strong> fällt.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-start-game" class="btn-primary">▶ Leitstelle starten</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GAME OVER MODAL -->
+  <div id="gameover-overlay" class="modal-overlay hidden">
+    <div class="modal gameover-modal">
+      <h2 id="gameover-title">💥 COMPLIANCE-KOLLAPS!</h2>
+      <p class="modal-intro" id="gameover-reason">Die Queues sind übergelaufen.</p>
+      <div class="stats-summary" id="gameover-stats"></div>
+      <div class="modal-actions">
+        <button id="btn-play-again" class="btn-primary">↻ Neue Schicht starten</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
