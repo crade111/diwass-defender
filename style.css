@@ -6,9 +6,9 @@
   --border: #213254;
   --border-bright: #345084;
 
-  --text-main: #eaf2ff;
-  --text-dim: #8da2c7;
-  --text-muted: #586e96;
+  --text-main: #f1f6ff;
+  --text-dim: #b6c7e3;
+  --text-muted: #8399be;
 
   --eu-blue: #1d4ed8;
   --eu-blue-bright: #3b82f6;
@@ -25,8 +25,8 @@
   --danger: #ef4444;
   --dedup: #38bdf8;
   --radius: 10px;
-  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font: 'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --mono: 'Cascadia Code', 'Consolas', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 * {
@@ -40,7 +40,9 @@ html, body {
   background: var(--bg-base);
   color: var(--text-main);
   font-family: var(--font);
-  font-size: 12.5px;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   overflow: hidden;
   user-select: none;
 }
@@ -112,7 +114,7 @@ html, body {
 }
 
 .brand-sub {
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-dim);
 }
 
@@ -138,17 +140,17 @@ html, body {
 }
 
 .metric-label {
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.45px;
   color: var(--text-dim);
   line-height: 1.15;
 }
 
 .metric-value {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 800;
   color: var(--text-main);
   line-height: 1.2;
@@ -158,6 +160,47 @@ html, body {
 .metric-value.danger { color: #f87171; }
 .metric-value.pressure { color: #fbbf24; }
 .metric-value.pressure.extreme { color: #f87171; }
+
+/* Extra-Prominent Glowing Budget Hero Badge (Concept 1) */
+.budget-hero {
+  background: linear-gradient(135deg, rgba(6, 78, 59, 0.92), rgba(15, 23, 42, 0.95));
+  border: 1.8px solid #fbbf24;
+  box-shadow: 0 0 16px rgba(16, 185, 129, 0.35), inset 0 0 12px rgba(251, 191, 36, 0.14);
+  padding: 4px 12px !important;
+  gap: 8px !important;
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.budget-hero.earn-pop {
+  transform: scale(1.05);
+  box-shadow: 0 0 24px rgba(52, 211, 153, 0.65), inset 0 0 14px rgba(251, 191, 36, 0.25);
+}
+
+.budget-coin {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #fbbf24, #d97706);
+  color: #070d19;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.55);
+  flex-shrink: 0;
+}
+
+.budget-hero .metric-label {
+  color: #a7f3d0;
+  font-size: 9px;
+}
+
+.budget-hero .metric-value.money {
+  font-size: 16px;
+  color: #fde047;
+  text-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
+}
 
 .dedup-counter {
   margin-left: 4px;
@@ -324,6 +367,61 @@ body.phase-night .phase-badge {
   border-color: var(--dedup);
 }
 
+/* ==================== TRAIN ALARM BANNER (RAILWAY CROSSING!) ==================== */
+.train-alarm-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 6px 16px;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(185, 28, 28, 0.94) 0px,
+      rgba(185, 28, 28, 0.94) 14px,
+      rgba(217, 119, 6, 0.94) 14px,
+      rgba(217, 119, 6, 0.94) 28px
+    );
+  border-bottom: 2px solid #fbbf24;
+  box-shadow: 0 4px 20px rgba(239, 68, 68, 0.5);
+  z-index: 18;
+  flex-shrink: 0;
+}
+
+.train-alarm-text {
+  background: rgba(10, 14, 28, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  border-radius: 6px;
+  padding: 3px 14px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 800;
+  color: #fef08a;
+  letter-spacing: 0.5px;
+  text-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+}
+
+.rail-cross {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #0f172a;
+  border: 2px solid #f87171;
+  color: #ff4d4d;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.95);
+  animation: rail-blink 0.55s infinite alternate;
+}
+
+@keyframes rail-blink {
+  0% { opacity: 1; transform: scale(1.08); box-shadow: 0 0 18px #ef4444; }
+  100% { opacity: 0.45; transform: scale(0.95); box-shadow: 0 0 4px #ef4444; }
+}
+
 /* ==================== ALERT BANNER ==================== */
 .alert-banner {
   background: linear-gradient(90deg, rgba(220, 38, 38, 0.94), rgba(185, 28, 28, 0.94));
@@ -373,13 +471,14 @@ body.phase-night .phase-badge {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 10px;
+  padding: 5px 12px;
   border-radius: 99px;
-  background: rgba(7, 13, 25, 0.78);
-  border: 1px solid rgba(52, 80, 132, 0.55);
+  background: rgba(7, 13, 25, 0.88);
+  border: 1px solid rgba(71, 108, 173, 0.65);
   backdrop-filter: blur(6px);
-  font-size: 10px;
-  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  color: #dbeafe;
   pointer-events: none;
 }
 
@@ -555,15 +654,15 @@ body.phase-night .phase-badge {
   position: absolute;
   pointer-events: none;
   z-index: 30;
-  background: rgba(9, 15, 30, 0.94);
+  background: rgba(9, 15, 30, 0.96);
   border: 1px solid var(--dedup);
   border-radius: 8px;
-  padding: 6px 9px;
-  font-size: 11px;
+  padding: 7px 10px;
+  font-size: 12px;
   color: var(--text-main);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
-  max-width: 240px;
-  line-height: 1.35;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+  max-width: 265px;
+  line-height: 1.4;
 }
 
 /* ==================== COMPACT TACTICAL STRIP ==================== */
@@ -571,8 +670,8 @@ body.phase-night .phase-badge {
   display: grid;
   grid-template-columns: 1.15fr 1fr;
   gap: 10px;
-  padding: 7px 14px;
-  height: 132px;
+  padding: 6px 14px;
+  height: 118px;
   background: rgba(10, 16, 31, 0.96);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
@@ -593,25 +692,26 @@ body.phase-night .phase-badge {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.6px;
-  color: var(--dedup);
+  letter-spacing: 0.5px;
+  color: #7dd3fc;
   flex-shrink: 0;
 }
 
 .panel-count {
   font-family: var(--mono);
+  font-size: 11px;
   color: var(--eu-gold-bright);
 }
 
 .pill-hint {
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--border-bright);
   border-radius: 99px;
-  padding: 1px 7px;
+  padding: 1px 8px;
 }
 
 .pill-hint.unlocked {
@@ -654,14 +754,14 @@ body.phase-night .phase-badge {
 
 .key-ctrl-name {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 800;
   color: var(--eu-gold-bright);
   white-space: nowrap;
 }
 
 .key-ctrl-ops {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -677,12 +777,12 @@ body.phase-night .phase-badge {
 
 .mode-btn {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 2px 5px;
+  padding: 3px 6px;
   border-radius: 4px;
-  background: rgba(7, 13, 25, 0.8);
-  border: 1px solid var(--border);
+  background: rgba(7, 13, 25, 0.85);
+  border: 1px solid var(--border-bright);
   color: var(--text-dim);
   cursor: pointer;
 }
@@ -777,22 +877,22 @@ body.phase-night .phase-badge {
   justify-content: space-between;
   align-items: center;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #fde047;
 }
 
 .notif-bloat-tag {
-  font-size: 9px;
-  padding: 1px 4px;
+  font-size: 10.5px;
+  padding: 1px 5px;
   border-radius: 4px;
   background: rgba(249, 115, 22, 0.24);
-  color: #fdba74;
+  color: #fed7aa;
 }
 
 .bloat-bar {
-  height: 4px;
-  background: rgba(255, 255, 255, 0.1);
+  height: 5px;
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 99px;
   overflow: hidden;
 }
@@ -811,7 +911,7 @@ body.phase-night .phase-badge {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-dim);
 }
 
@@ -911,14 +1011,14 @@ body.phase-night .phase-badge {
 
 .dock-tab {
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 800;
-  letter-spacing: 0.4px;
-  padding: 5px 8px;
+  letter-spacing: 0.35px;
+  padding: 6px 9px;
   border-radius: 6px;
   text-align: left;
   background: var(--bg-panel);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-bright);
   color: var(--text-dim);
   cursor: pointer;
   transition: all 0.15s;
@@ -1000,10 +1100,10 @@ body.phase-night .phase-badge {
 }
 
 .upg-top { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
-.upg-name { font-weight: 700; font-size: 10.5px; }
-.upg-cost { font-family: var(--mono); font-size: 10px; font-weight: 800; color: #4ade80; white-space: nowrap; }
+.upg-name { font-weight: 700; font-size: 11.5px; color: #f8fafc; }
+.upg-cost { font-family: var(--mono); font-size: 11px; font-weight: 800; color: #4ade80; white-space: nowrap; }
 .upgrade-btn.maxed .upg-cost { color: #34d399; }
-.upg-desc { font-size: 9px; color: var(--text-dim); line-height: 1.22; }
+.upg-desc { font-size: 10.5px; color: #cbd5e1; line-height: 1.28; }
 
 .lvl-pips {
   display: flex;
@@ -1013,10 +1113,10 @@ body.phase-night .phase-badge {
 }
 
 .pip {
-  width: 14px;
-  height: 4px;
+  width: 15px;
+  height: 4.5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .pip.filled {
@@ -1030,7 +1130,8 @@ body.phase-night .phase-badge {
 
 .lvl-text {
   font-family: var(--mono);
-  font-size: 8.5px;
+  font-size: 9.5px;
+  font-weight: 700;
   color: var(--text-dim);
   margin-left: 4px;
 }

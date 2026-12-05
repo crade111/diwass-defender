@@ -14,7 +14,7 @@
       <div class="hud-brand">
         <div class="brand-badge">★</div>
         <div>
-          <h1>DIWASS <span>DEFENDER</span> <span class="version-badge" id="game-version">v1.1</span></h1>
+          <h1>DIWASS <span>DEFENDER</span> <span class="version-badge" id="game-version">v1.2</span></h1>
           <div class="brand-sub">EU Queue &amp; API-Key Visualizer</div>
         </div>
       </div>
@@ -43,10 +43,11 @@
           <button id="btn-patch-schema" class="btn-patch hidden">PATCH €25</button>
         </div>
 
-        <div class="metric-card">
+        <div class="metric-card budget-hero" id="budget-card" title="Verfügbares Budget für Upgrades, Splits &amp; Patches">
+          <div class="budget-coin">€</div>
           <div>
             <div class="metric-label">BUDGET</div>
-            <div class="metric-value money" id="hud-money">€ 180</div>
+            <div class="metric-value money" id="hud-money">€ 190</div>
           </div>
         </div>
 
@@ -103,6 +104,13 @@
         <button id="btn-restart" class="icon-btn" title="Neu starten">↻</button>
       </div>
     </header>
+
+    <!-- DRAMATIC FREIGHT TRAIN ALARM BANNER -->
+    <div id="train-alarm-banner" class="train-alarm-banner hidden">
+      <span class="rail-cross" aria-hidden="true">✖</span>
+      <span class="train-alarm-text" id="train-alarm-text">🚨 ZUG-ALARM! GÜTERZUG — 20× ANNEX VII IM ANROLLEN!</span>
+      <span class="rail-cross" aria-hidden="true">✖</span>
+    </div>
 
     <!-- ALERT BANNER -->
     <div id="alert-banner" class="alert-banner hidden">

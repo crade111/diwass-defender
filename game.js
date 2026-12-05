@@ -2,7 +2,7 @@
   'use strict';
 
   // ==================== CONFIGURATION ====================
-  const GAME_VERSION = 'v1.1';
+  const GAME_VERSION = 'v1.2';
 
   const DOC_TYPES = {
     annex: {
@@ -320,6 +320,16 @@
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
         osc.start(now);
         osc.stop(now + 0.22);
+      } else if (kind === 'railbell') {
+        // Two-tone railway crossing warning bell!
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.setValueAtTime(660, now + 0.14);
+        osc.frequency.setValueAtTime(880, now + 0.28);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        osc.start(now);
+        osc.stop(now + 0.43);
       } else if (kind === 'error') {
         osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(210, now);
@@ -502,9 +512,13 @@
       ],
 
       notifications: [],
-      movements: {},       // { [docId]: { docId, parentNotifId, participants, stages, stageIdx, deliveredForStage: [], nextPhaseIn: 0, completed: false } }
-      trainQueues: [],     // Scheduled rapid 20-wagon Annex VII train spawns & synchronized update waves!
-      crossKeyCache: {}, // { [docId]: expiresAtElapsed } for Deduplication Lv.3 (MAX)
+      movements: {},
+      trucks: [],          // Live physical trucks synced 1:1 to Annex VII & Movement docs!
+      activeTrain: null,   // Visual 20-wagon freight train + 5s railway crossing alarm!
+      barrierOpenTimer: 0,
+      budgetPopTimer: 0,
+      trainQueues: [],
+      crossKeyCache: {},
       logs: [],
       alertMsg: '',
       alertType: 'danger',
@@ -698,6 +712,131 @@
     fx.floats.push({ x, y, text, color, t: 0, duration: 1.25 });
   }
 
+  function addMoney(amount) {
+    if (amount <= 0) return;
+    state.money += amount;
+    state.budgetPopTimer = 0.28;
+  }
+
+  // ==================== LIVE TRUCKS SYNCED 1:1 TO DOCUMENTS ====================
+  function findTruck(docId) {
+    return state.trucks.find((t) => t.docId === docId);
+  }
+
+  function ensureTruckForDoc(docId, type, operatorId, phase, multiplier = 2) {
+    if (type !== 'annex' && type !== 'movement') return null;
+    let truck = findTruck(docId);
+    if (!truck) {
+      if (state.trucks.length >= 26) {
+        const doneIdx = state.trucks.findIndex((t) => t.done);
+        if (doneIdx !== -1) state.trucks.splice(doneIdx, 1);
+        else state.trucks.shift();
+      }
+      const lane = state.trucks.length % 2;
+      const waitingCount = state.trucks.filter((t) => t.phase === 'ANMELDEN' && t.lane === lane).length;
+      truck = {
+        docId,
+        type,
+        operatorId,
+        multiplier,
+        lane,
+        x: 0.015,
+        targetX: Math.max(0.04, 0.165 - waitingCount * 0.048),
+        phase: 'ANMELDEN',
+        waitingDir: 'OUT',
+        errorTimer: 0,
+        done: false,
+        fadeOut: 1.0,
+      };
+      state.trucks.push(truck);
+    } else if (phase) {
+      updateTruckPhase(docId, phase);
+    }
+    return truck;
+  }
+
+  function updateTruckPhase(docId, phase) {
+    const truck = findTruck(docId);
+    if (!truck || truck.phase === 'DROPPED') return;
+
+    if (phase === 'ERROR') {
+      truck.errorTimer = 3.2;
+      return;
+    }
+    if (phase === 'DROPPED') {
+      truck.phase = 'DROPPED';
+      truck.done = true;
+      truck.errorTimer = 1.5;
+      return;
+    }
+
+    if (phase === 'ANMELDEN' || phase === 'ANLAGE') {
+      if (truck.phase === 'ANMELDEN') {
+        const idx = state.trucks.filter((t) => t.phase === 'ANMELDEN' && t.lane === truck.lane).indexOf(truck);
+        truck.targetX = Math.max(0.04, 0.165 - Math.max(0, idx) * 0.048);
+      }
+    } else if (phase === 'MOVING' || phase === 'UPDATE') {
+      if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
+      truck.phase = 'MOVING';
+      truck.targetX = Math.min(0.62, Math.max(0.30, truck.x + 0.18 + Math.random() * 0.08));
+    } else if (phase === 'RECEIVED') {
+      if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
+      truck.phase = 'RECEIVED';
+      truck.targetX = 0.75 + (truck.lane === 0 ? -0.015 : 0.02);
+    } else if (phase === 'COMPLETION') {
+      if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
+      truck.phase = 'COMPLETION';
+      truck.targetX = 1.14;
+      truck.done = true;
+    }
+  }
+
+  function stepTrucks(simDt) {
+    if (state.barrierOpenTimer > 0) state.barrierOpenTimer = Math.max(0, state.barrierOpenTimer - simDt);
+    if (state.budgetPopTimer > 0) state.budgetPopTimer = Math.max(0, state.budgetPopTimer - simDt);
+
+    const waitingMap = {};
+    state.apiKeys.forEach((k) => {
+      if (k.activeCall) waitingMap[k.activeCall.docId] = k.activeCall.direction;
+      k.queue.forEach((j) => {
+        if (!waitingMap[j.docId]) waitingMap[j.docId] = j.direction;
+      });
+    });
+
+    [0, 1].forEach((lane) => {
+      let slot = 0;
+      state.trucks.forEach((t) => {
+        if (t.lane === lane && t.phase === 'ANMELDEN') {
+          t.targetX = Math.max(0.035, 0.165 - slot * 0.048);
+          slot++;
+        }
+      });
+    });
+
+    for (let i = state.trucks.length - 1; i >= 0; i--) {
+      const t = state.trucks[i];
+      t.waitingDir = waitingMap[t.docId] || null;
+      if (t.errorTimer > 0) t.errorTimer = Math.max(0, t.errorTimer - simDt);
+
+      if (t.phase === 'DROPPED') {
+        t.fadeOut -= simDt * 0.85;
+        if (t.fadeOut <= 0) state.trucks.splice(i, 1);
+        continue;
+      }
+
+      const speed = t.phase === 'COMPLETION' ? 0.34 : t.type === 'annex' ? 0.22 : 0.14;
+      const effSpeed = t.errorTimer > 0 ? speed * 0.15 : speed;
+      const diff = t.targetX - t.x;
+      if (Math.abs(diff) > 0.002) {
+        t.x += Math.sign(diff) * Math.min(Math.abs(diff), effSpeed * simDt);
+      }
+
+      if (t.done && t.x >= 1.10) {
+        state.trucks.splice(i, 1);
+      }
+    }
+  }
+
   // ==================== DOCUMENT SPAWNING & QUEUING ====================
   function enqueueJob(job) {
     const op = getOperator(job.operatorId);
@@ -781,6 +920,9 @@
     }
 
     enqueueJob(job);
+
+    // Create or sync the physical truck on the lower Highway!
+    ensureTruckForDoc(docId, type, sender.id, phase, participants.length);
 
     const opPos = layout.operators[sender.id];
     const keyPos = layout.keys[sender.keyId];
@@ -874,48 +1016,33 @@
 
   // ==================== EU CRISIS EVENTS (INCL. 20-ANNEX-VII FREIGHT TRAIN!) ====================
   function triggerFreightTrainEvent() {
-    // Prefer an Annex-VII oriented operator for the 20-wagon freight train!
     const annexOps = state.operators.filter((o) => o.weights.annex >= 0.5);
     const op = annexOps.length ? pickRandom(annexOps) : pickRandom(state.operators);
     const trainId = Math.floor(10 + Math.random() * 89);
     const wagonCount = 20;
-    const trainDocs = [];
     const participants = pickParticipants(op.id, 2, Math.min(3, state.operators.length));
+    const docIds = Array.from({ length: wagonCount }, (_, i) => `ZUG${trainId}-A7.${String(i + 1).padStart(2, '0')}`);
 
-    // Phase 1: 20 Annex VII created nearly simultaneously (staggered over ~3.6s like wagons rolling in!)
-    for (let i = 1; i <= wagonCount; i++) {
-      const docId = `ZUG${trainId}-A7.${String(i).padStart(2, '0')}`;
-      trainDocs.push(docId);
-      state.trainQueues.push({
-        delay: (i - 1) * 0.18,
-        docId,
-        senderId: op.id,
-        participants,
-        isUpdate: false,
-        phase: 'ANLAGE',
-      });
-    }
-    // Phase 2: ~11s later, all 20 Annex VII get updated nearly simultaneously!
-    for (let i = 1; i <= wagonCount; i++) {
-      state.trainQueues.push({
-        delay: 11.5 + (i - 1) * 0.20,
-        docId: trainDocs[i - 1],
-        senderId: op.id,
-        participants,
-        isUpdate: true,
-        phase: 'UPDATE',
-      });
-    }
+    state.activeTrain = {
+      trainId,
+      opId: op.id,
+      warningSec: 5.0,
+      x: -0.06,
+      wagons: wagonCount,
+      spawnedCreate: 0,
+      spawnedUpdate: 0,
+      participants,
+      docIds,
+    };
 
-    state.activeEvent = { type: 'train', duration: 16, remaining: 16, opId: op.id, wagons: wagonCount, trainId };
-    playSfx('split');
+    state.activeEvent = { type: 'train', duration: 24, remaining: 24, opId: op.id, wagons: wagonCount, trainId };
+    playSfx('railbell');
     const pos = layout.operators[op.id];
     if (pos) {
       spawnRing(pos.cx, pos.cy, '#10b981', 75, 0.8);
-      spawnFloat(pos.rightX + 24, pos.cy - 16, `🚂 ZUG #${trainId}: 20× ANNEX VII!`, '#34d399');
+      spawnFloat(pos.rightX + 24, pos.cy - 16, `🚨 ZUG #${trainId} IN 5s!`, '#fde047');
     }
-    addLog(`🚂 GÜTERZUG #${trainId} bei OP-${op.id} ${op.name}: 20× Annex VII angelegt (Update-Welle in 11s)!`, 'warn');
-    showAlert(`🚂 GÜTERZUG-ANKUNFT bei OP-${op.id}: 20× Annex VII (+ Update-Welle in 11s)!`, 'danger', 7);
+    addLog(`🚨 ZUG-ALARM! GÜTERZUG #${trainId} (20× Annex VII) rollt in 5s bei OP-${op.id} ${op.name} ein!`, 'bad');
   }
 
   function triggerRandomEuEvent() {
@@ -963,6 +1090,7 @@
       key.queue.push(call);
       const slaPenalty = lvl('autoschema') >= 1 ? 1.5 : 3.0;
       adjustOperatorSla(call.operatorId, -slaPenalty);
+      updateTruckPhase(call.docId, 'ERROR');
       state.diwassErrorPulse = 0.8;
       playSfx('error');
       if (keyPos) {
@@ -994,6 +1122,11 @@
       if (call.type === 'notif') {
         const notif = getNotifByDocId(call.docId);
         if (notif && !notif.closed) notif.status = `FAN-OUT ×${fanCount}`;
+      } else if (call.type === 'annex') {
+        updateTruckPhase(call.docId, 'MOVING');
+      } else if (call.type === 'movement') {
+        if (call.phase === 'MOVING') updateTruckPhase(call.docId, 'MOVING');
+        else if (call.phase === 'RECEIVED') updateTruckPhase(call.docId, 'RECEIVED');
       }
 
       // Movement on a Notification -> counts once on ANMELDEN (new movement) to bloat parent Notification!
@@ -1124,7 +1257,7 @@
         state.delivered++;
         const pay = Math.round(cfg.reward / Math.max(1, call.participants.length * 0.6)) + getDocRewardBonus(call.type);
         earned += pay;
-        state.money += pay;
+        addMoney(pay);
 
         // Track EU Audit progress!
         if (state.activeEvent && state.activeEvent.type === 'audit') {
@@ -1153,6 +1286,11 @@
           }
         }
 
+        // Advance Annex VII truck to COMPLETION once delivered!
+        if (call.type === 'annex') {
+          updateTruckPhase(call.docId, 'COMPLETION');
+        }
+
         // Advance Movement Lifecycle: ANMELDEN -> MOVING (1-2x) -> RECEIVED -> COMPLETION -> DONE!
         if (call.type === 'movement' && state.movements[call.docId]) {
           const mov = state.movements[call.docId];
@@ -1162,13 +1300,15 @@
               if (mov.stageIdx >= mov.stages.length - 1) {
                 mov.completed = true;
                 const bonus = 35 + mov.participants.length * 10;
-                state.money += bonus;
+                addMoney(bonus);
+                updateTruckPhase(mov.docId, 'COMPLETION');
                 if (keyPos) spawnFloat(keyPos.gateX, keyPos.cy - 54, `✅ ${mov.docId} COMPLETION (+€${bonus})`, '#4ade80');
                 addLog(`✅ ${mov.docId} abgeschlossen (Completion)! +€${bonus} Abschluss-Bonus.`, 'good');
               } else {
                 mov.stageIdx++;
                 mov.deliveredForStage = [];
                 mov.nextPhaseIn = 4.5 + Math.random() * 3.5;
+                updateTruckPhase(mov.docId, mov.stages[mov.stageIdx]);
               }
             }
           }
@@ -1512,21 +1652,53 @@
       }
     });
 
-    // 6b. Freight Train 20-Annex-VII Wagons & Synchronized Update Wave!
-    for (let i = state.trainQueues.length - 1; i >= 0; i--) {
-      const tw = state.trainQueues[i];
-      tw.delay -= simDt;
-      if (tw.delay <= 0) {
-        state.trainQueues.splice(i, 1);
-        createOutboundDocument('annex', {
-          docId: tw.docId,
-          senderId: tw.senderId,
-          participants: tw.participants,
-          isUpdate: tw.isUpdate,
-          phase: tw.phase,
-        });
+    // 6b. Physical 20-Wagon Freight Train (5s Alarm -> Rolls across track spawning 20 Annex VII + 20 Updates!)
+    if (state.activeTrain) {
+      const tr = state.activeTrain;
+      if (tr.warningSec > 0) {
+        const prevWhole = Math.ceil(tr.warningSec);
+        tr.warningSec = Math.max(0, tr.warningSec - simDt);
+        if (Math.ceil(tr.warningSec) < prevWhole && tr.warningSec > 0 && Math.ceil(tr.warningSec) === 2) {
+          playSfx('railbell');
+        }
+      } else {
+        tr.x += simDt * 0.125;
+        const wagonSpacing = 0.058;
+        while (tr.spawnedCreate < tr.wagons) {
+          const wagonFrontX = tr.x - 0.07 - tr.spawnedCreate * wagonSpacing;
+          if (wagonFrontX >= 0.04) {
+            const docId = tr.docIds[tr.spawnedCreate++];
+            createOutboundDocument('annex', {
+              docId,
+              senderId: tr.opId,
+              participants: tr.participants,
+              isUpdate: false,
+              phase: 'ANLAGE',
+            });
+          } else break;
+        }
+        while (tr.spawnedUpdate < tr.wagons) {
+          const wagonFrontX = tr.x - 0.07 - tr.spawnedUpdate * wagonSpacing;
+          if (wagonFrontX >= 0.72) {
+            const docId = tr.docIds[tr.spawnedUpdate++];
+            createOutboundDocument('annex', {
+              docId,
+              senderId: tr.opId,
+              participants: tr.participants,
+              isUpdate: true,
+              phase: 'UPDATE',
+            });
+          } else break;
+        }
+        const lastWagonTailX = tr.x - 0.07 - tr.wagons * wagonSpacing;
+        if (lastWagonTailX > 1.08) {
+          state.activeTrain = null;
+        }
       }
     }
+
+    // Step live physical trucks on the Highway!
+    stepTrucks(simDt);
 
     // 6c. Movement Lifecycle Phase Transitions (ANMELDEN -> MOVING -> RECEIVED -> COMPLETION)
     Object.values(state.movements).forEach((mov) => {
@@ -1603,6 +1775,7 @@
           job.timeout = Math.round(DOC_TYPES[job.type].timeoutSec * 0.85 * getTimeoutBonus(job.type));
           job.isUpdate = true;
           key.queue.push(job);
+          updateTruckPhase(job.docId, 'ERROR');
           addLog(`⏱ QUEUE-TIMEOUT: ${job.docId} (OP-${job.operatorId}) → zurück in ${key.name} (-3% SLA)`, 'bad');
           adjustOperatorSla(job.operatorId, -3);
         }
@@ -1644,6 +1817,7 @@
             call.isUpdate = true;
             call.timeout = Math.round(DOC_TYPES[call.type].timeoutSec * 0.85 * getTimeoutBonus(call.type));
             key.queue.push(call);
+            updateTruckPhase(call.docId, 'ERROR');
             playSfx('error');
             if (kp) {
               const ly = call.direction === 'OUT' ? kp.sendY : kp.pollY;
@@ -1740,6 +1914,7 @@
     if (idx === -1) return;
     const [job] = key.queue.splice(idx, 1);
     state.droppedCount++;
+    updateTruckPhase(job.docId, 'DROPPED');
     playSfx('error');
     const kp = layout.keys[keyId];
     if (kp) {
@@ -1758,6 +1933,7 @@
     const call = key.activeCall;
     key.activeCall = null;
     state.droppedCount++;
+    updateTruckPhase(call.docId, 'DROPPED');
     playSfx('error');
     const kp = layout.keys[keyId];
     if (kp) {
@@ -1986,15 +2162,29 @@
 
   function computeLayout() {
     if (!state) return;
-    const padTop = 22;
-    const padBot = 34;
-    const usableH = Math.max(190, ch - padTop - padBot);
+    const padTop = 20;
+    const legendPad = 28;
+    const roadH = Math.min(132, Math.max(98, Math.round(ch * 0.29)));
+    const roadTop = ch - legendPad - roadH;
+    const usableH = Math.max(150, roadTop - padTop - 10);
 
-    const opW = Math.min(180, Math.max(146, cw * 0.15));
+    layout.road = {
+      top: roadTop,
+      height: roadH,
+      highwayTop: roadTop + 18,
+      highwayH: Math.round((roadH - 22) * 0.62),
+      railTop: roadTop + 18 + Math.round((roadH - 22) * 0.62) + 5,
+      railH: Math.max(24, Math.round((roadH - 22) * 0.34)),
+      barrierX: Math.round(cw * 0.21),
+      scaleX1: Math.round(cw * 0.71),
+      scaleX2: Math.round(cw * 0.82),
+    };
+
+    const opW = Math.min(182, Math.max(148, cw * 0.15));
     const opX = 14;
     const opCount = state.operators.length;
-    const opGap = opCount > 6 ? 5 : 8;
-    const opH = Math.min(68, Math.max(38, (usableH - opGap * (opCount - 1)) / opCount));
+    const opGap = opCount > 5 ? 4 : 6;
+    const opH = Math.min(58, Math.max(32, (usableH - opGap * (opCount - 1)) / opCount));
     const opTotalH = opCount * opH + (opCount - 1) * opGap;
     const opStartY = padTop + (usableH - opTotalH) / 2;
 
@@ -2008,13 +2198,13 @@
       };
     });
 
-    const pipeLeftX = opX + opW + Math.max(48, cw * 0.052);
+    const pipeLeftX = opX + opW + Math.max(46, cw * 0.05);
     const gateX = cw * 0.64;
     const keyCount = state.apiKeys.length;
     const keySpacing = usableH / keyCount;
-    const gateR = Math.min(31, Math.max(21, keySpacing * 0.23));
-    const laneOffset = Math.min(24, Math.max(14, keySpacing * 0.17));
-    const laneH = Math.min(28, Math.max(18, laneOffset * 1.45));
+    const gateR = Math.min(28, Math.max(19, keySpacing * 0.23));
+    const laneOffset = Math.min(21, Math.max(13, keySpacing * 0.17));
+    const laneH = Math.min(26, Math.max(17, laneOffset * 1.45));
 
     layout.keys = {};
     state.apiKeys.forEach((key, idx) => {
@@ -2025,9 +2215,9 @@
       };
     });
 
-    const dR = Math.min(54, Math.max(40, usableH * 0.145));
+    const dR = Math.min(48, Math.max(36, usableH * 0.165));
     layout.diwass = { x: cw * 0.88, y: padTop + usableH * 0.36, r: dR };
-    layout.fanout = { x: cw * 0.80, y: padTop + usableH * 0.78, r: 21 };
+    layout.fanout = { x: cw * 0.80, y: padTop + usableH * 0.80, r: 19 };
   }
 
   function drawRoundedRect(x, y, w, h, r) {
@@ -2128,48 +2318,356 @@
     ctx.shadowBlur = 0;
     if (opts.label) {
       ctx.fillStyle = '#070d19';
-      ctx.font = `800 ${Math.max(7.5, Math.round(size * 0.85))}px monospace`;
+      ctx.font = `800 ${Math.max(9.5, Math.round(size * 1.05))}px "Segoe UI", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(opts.label, cx, cy + 0.5);
+      ctx.fillText(opts.label, Math.round(cx), Math.round(cy + 0.5));
     }
 
     // Crisp NEW (+) vs UPDATE (↻) mini-indicator in upper-right corner!
     if (opts.showKindBadge) {
-      const bx = cx + size * 1.05;
-      const by = cy - size * 0.85;
+      const bx = Math.round(cx + size * 1.15);
+      const by = Math.round(cy - size * 0.9);
       ctx.fillStyle = opts.isUpdate ? '#0284c7' : '#059669';
       ctx.beginPath();
-      ctx.arc(bx, by, 4.3, 0, Math.PI * 2);
+      ctx.arc(bx, by, 5.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#ffffff';
-      ctx.font = '900 7px monospace';
+      ctx.font = '800 8.5px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(opts.isUpdate ? '↻' : '+', bx, by + 0.3);
+      ctx.fillText(opts.isUpdate ? '↻' : '+', bx, by + 0.5);
     }
 
     // Per-Document Participant Multiplier badge (×2..×5) in upper-left corner!
     if (opts.multiplier && opts.multiplier >= 2) {
-      const mx = cx - size * 1.05;
-      const my = cy - size * 0.85;
+      const mx = Math.round(cx - size * 1.15);
+      const my = Math.round(cy - size * 0.9);
       ctx.fillStyle = opts.multiplier >= 4 ? '#b91c1c' : opts.multiplier === 3 ? '#b45309' : '#1e293b';
-      drawRoundedRect(mx - 6, my - 4.5, 12, 9, 3);
+      drawRoundedRect(mx - 7.5, my - 5.5, 15, 11, 3);
       ctx.fill();
-      ctx.fillStyle = opts.multiplier >= 4 ? '#fecaca' : opts.multiplier === 3 ? '#fde68a' : '#cbd5e1';
-      ctx.font = '800 6.8px monospace';
+      ctx.fillStyle = opts.multiplier >= 4 ? '#fee2e2' : opts.multiplier === 3 ? '#fef08a' : '#f1f5f9';
+      ctx.font = '800 8.5px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`×${opts.multiplier}`, mx, my + 0.3);
+      ctx.fillText(`×${opts.multiplier}`, mx, my + 0.5);
     }
 
     ctx.restore();
+  }
+
+  function drawNeonTruck(x, y, truck, isHover) {
+    const isMov = truck.type === 'movement';
+    const isErr = truck.errorTimer > 0;
+    const isDone = truck.phase === 'COMPLETION';
+    const w = isMov ? 40 : 28;
+    const h = isMov ? 16 : 13;
+    const bodyCol = isErr
+      ? '#ef4444'
+      : isDone
+      ? '#34d399'
+      : isMov
+      ? '#f97316'
+      : '#10b981';
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, truck.fadeOut);
+
+    if ((truck.phase === 'MOVING' || truck.phase === 'COMPLETION') && !isErr) {
+      ctx.strokeStyle = bodyCol;
+      ctx.globalAlpha = 0.45 * truck.fadeOut;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x - w / 2 - 3, y - 3); ctx.lineTo(x - w / 2 - 14, y - 3);
+      ctx.moveTo(x - w / 2 - 5, y + 3); ctx.lineTo(x - w / 2 - 18, y + 3);
+      ctx.stroke();
+      ctx.globalAlpha = Math.max(0, truck.fadeOut);
+    }
+
+    ctx.shadowColor = isHover ? '#38bdf8' : bodyCol;
+    ctx.shadowBlur = isHover ? 16 : isErr ? 14 : 7;
+
+    const trailerW = isMov ? w * 0.68 : w * 0.66;
+    const cabW = w - trailerW - 2;
+    const leftX = x - w / 2;
+    const topY = y - h / 2;
+
+    drawRoundedRect(leftX, topY, trailerW, h, 3);
+    ctx.fillStyle = isErr ? 'rgba(127, 29, 29, 0.85)' : 'rgba(12, 22, 42, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = isHover ? 2 : 1.5;
+    ctx.strokeStyle = isHover ? '#e0f2fe' : bodyCol;
+    ctx.stroke();
+
+    drawRoundedRect(leftX + trailerW + 2, topY + 2, cabW, h - 2, 2.5);
+    ctx.fillStyle = isErr ? 'rgba(153, 27, 27, 0.9)' : 'rgba(18, 32, 60, 0.95)';
+    ctx.fill();
+    ctx.strokeStyle = isHover ? '#e0f2fe' : bodyCol;
+    ctx.stroke();
+
+    ctx.fillStyle = '#bae6fd';
+    ctx.fillRect(leftX + trailerW + cabW - 2.5, topY + 4, 3, 4.5);
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#070d19';
+    ctx.strokeStyle = bodyCol;
+    ctx.lineWidth = 1.2;
+    const wheels = isMov ? [leftX + 6, leftX + trailerW - 5, leftX + w - 4] : [leftX + 6, leftX + w - 5];
+    wheels.forEach((wx) => {
+      ctx.beginPath();
+      ctx.arc(wx, topY + h + 1, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    if (truck.waitingDir && !isDone) {
+      const ledCol = truck.waitingDir === 'OUT' ? '#c084fc' : '#38bdf8';
+      ctx.fillStyle = ledCol;
+      ctx.beginPath();
+      ctx.arc(leftX + trailerW + cabW * 0.5, topY - 1.5, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = isErr ? '#fecaca' : isDone ? '#a7f3d0' : isMov ? '#fed7aa' : '#6ee7b7';
+    ctx.font = '800 8.5px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isDone ? '✓' : isMov ? 'MOV' : 'A7', Math.round(leftX + trailerW / 2), Math.round(topY + h / 2 + 0.5));
+
+    if (isErr && Math.sin(state.animTime * 14) > -0.3) {
+      ctx.fillStyle = '#ef4444';
+      ctx.font = '900 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText('⚠️', Math.round(x), Math.round(topY - 8));
+    }
+
+    ctx.restore();
+  }
+
+  function renderLogisticsBand(tokenPosMap) {
+    const rd = layout.road;
+    if (!rd) return;
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(14, rd.top);
+    ctx.lineTo(cw - 14, rd.top);
+    ctx.stroke();
+
+    const pills = [
+      { x: cw * 0.10, text: 'ANMELDEN (WARTET)', col: '#fca5a5', bg: 'rgba(127, 29, 29, 0.5)', border: '#ef4444' },
+      { x: cw * 0.42, text: 'MOVING', col: '#6ee7b7', bg: 'rgba(6, 78, 59, 0.5)', border: '#10b981' },
+      { x: cw * 0.62, text: 'TIMEOUT!', col: '#fca5a5', bg: 'rgba(127, 29, 29, 0.4)', border: 'rgba(239, 68, 68, 0.6)' },
+      { x: cw * 0.765, text: 'RECEIVED', col: '#bae6fd', bg: 'rgba(12, 74, 110, 0.55)', border: '#38bdf8' },
+      { x: cw * 0.92, text: 'COMPLETION ✓', col: '#6ee7b7', bg: 'rgba(6, 78, 59, 0.55)', border: '#34d399' },
+    ];
+    pills.forEach((p) => {
+      ctx.font = '800 9px "Segoe UI", system-ui, sans-serif';
+      const tw = ctx.measureText(p.text).width + 14;
+      drawRoundedRect(Math.round(p.x - tw / 2), rd.top + 2, Math.round(tw), 14, 7);
+      ctx.fillStyle = p.bg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = p.border;
+      ctx.stroke();
+      ctx.fillStyle = p.col;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.text, Math.round(p.x), rd.top + 9.5);
+    });
+
+    ctx.fillStyle = 'rgba(8, 15, 30, 0.92)';
+    ctx.fillRect(0, rd.highwayTop, cw, rd.highwayH);
+    ctx.strokeStyle = 'rgba(99, 130, 185, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, rd.highwayTop); ctx.lineTo(cw, rd.highwayTop);
+    ctx.moveTo(0, rd.highwayTop + rd.highwayH); ctx.lineTo(cw, rd.highwayTop + rd.highwayH);
+    ctx.stroke();
+
+    const roadMidY = rd.highwayTop + rd.highwayH / 2;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([12, 12]);
+    ctx.beginPath();
+    ctx.moveTo(rd.barrierX + 8, roadMidY);
+    ctx.lineTo(cw, roadMidY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const gateOpen = state.barrierOpenTimer > 0;
+    ctx.save();
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(rd.barrierX - 3, rd.highwayTop + rd.highwayH - 10, 6, 10);
+    ctx.translate(rd.barrierX, rd.highwayTop + rd.highwayH - 6);
+    ctx.rotate(gateOpen ? -1.15 : 0);
+    ctx.strokeStyle = gateOpen ? '#34d399' : '#ef4444';
+    ctx.shadowColor = gateOpen ? '#34d399' : '#ef4444';
+    ctx.shadowBlur = 10;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -(rd.highwayH - 8));
+    ctx.stroke();
+    ctx.restore();
+
+    const hasReceived = state.trucks.some((t) => t.phase === 'RECEIVED');
+    ctx.save();
+    ctx.fillStyle = hasReceived ? 'rgba(14, 116, 144, 0.28)' : 'rgba(14, 116, 144, 0.12)';
+    ctx.fillRect(rd.scaleX1, rd.highwayTop + 1, rd.scaleX2 - rd.scaleX1, rd.highwayH - 2);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = hasReceived ? 14 : 6;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(rd.scaleX1, rd.highwayTop - 2, rd.scaleX2 - rd.scaleX1, rd.highwayH + 4);
+    if (hasReceived) {
+      const scanX = rd.scaleX1 + ((state.animTime * 60) % (rd.scaleX2 - rd.scaleX1));
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(scanX, rd.highwayTop); ctx.lineTo(scanX, rd.highwayTop + rd.highwayH);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const truckPosMap = {};
+    const laneYs = [rd.highwayTop + rd.highwayH * 0.28, rd.highwayTop + rd.highwayH * 0.72];
+    state.trucks.forEach((t) => {
+      const tx = Math.round(t.x * cw);
+      const ty = Math.round(laneYs[t.lane]);
+      truckPosMap[t.docId] = { x: tx, y: ty };
+      const isHover =
+        (hoveredTarget && hoveredTarget.kind === 'truck' && hoveredTarget.docId === t.docId) ||
+        (hoveredTarget && hoveredTarget.kind === 'job' && hoveredTarget.docId === t.docId);
+
+      drawNeonTruck(tx, ty, t, isHover);
+
+      const phaseLabel = MOVEMENT_PHASE_LABELS[t.phase] ? MOVEMENT_PHASE_LABELS[t.phase].label : t.phase;
+      layout.hitTargets.push({
+        kind: 'truck',
+        docId: t.docId,
+        x: tx - 22, y: ty - 11, w: 44, h: 22,
+        tooltip: `<strong>🚚 ${t.docId}</strong> (${t.type === 'movement' ? 'Movement-LKW' : 'Annex-VII-Transporter'})<br>Phase: <strong>${phaseLabel}</strong> · Beteiligte: ×${t.multiplier}<br>${t.errorTimer > 0 ? '<span style="color:#fca5a5">⚠️ Panne wegen Timeout/Schema-Fehler!</span>' : t.waitingDir ? `Wartet auf ${t.waitingDir === 'OUT' ? '↑ VERSAND' : '↓ DIWASS-POLL'}` : 'Freie Fahrt ✓'}`,
+      });
+    });
+
+    const railMidY = rd.railTop + rd.railH / 2;
+    ctx.fillStyle = 'rgba(5, 10, 20, 0.92)';
+    ctx.fillRect(0, rd.railTop, cw, rd.railH);
+
+    ctx.strokeStyle = 'rgba(71, 85, 105, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let sx = 8; sx < cw; sx += 14) {
+      ctx.moveTo(sx, rd.railTop + 3);
+      ctx.lineTo(sx, rd.railTop + rd.railH - 3);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = state.activeTrain ? 'rgba(52, 211, 153, 0.65)' : 'rgba(100, 116, 139, 0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, rd.railTop + 5); ctx.lineTo(cw, rd.railTop + 5);
+    ctx.moveTo(0, rd.railTop + rd.railH - 5); ctx.lineTo(cw, rd.railTop + rd.railH - 5);
+    ctx.stroke();
+
+    const trainAlert = !!state.activeTrain;
+    const blinkOn = trainAlert && Math.sin(state.animTime * 14) > 0;
+    ctx.save();
+    ctx.strokeStyle = blinkOn ? '#ff4d4d' : trainAlert ? '#991b1b' : '#475569';
+    ctx.lineWidth = 2.2;
+    if (blinkOn) { ctx.shadowColor = '#ef4444'; ctx.shadowBlur = 12; }
+    const cx = rd.barrierX;
+    const cy = rd.railTop - 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy - 5); ctx.lineTo(cx + 5, cy + 5);
+    ctx.moveTo(cx + 5, cy - 5); ctx.lineTo(cx - 5, cy + 5);
+    ctx.stroke();
+    ctx.restore();
+
+    if (state.activeTrain && state.activeTrain.warningSec <= 0) {
+      const tr = state.activeTrain;
+      const locoX = tr.x * cw;
+      const wagonW = cw * 0.052;
+      const wagonGap = cw * 0.006;
+      const trainH = Math.max(16, rd.railH - 6);
+      const ty = railMidY - trainH / 2;
+
+      ctx.save();
+      if (locoX > -80 && locoX < cw + 80) {
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 12;
+        drawRoundedRect(locoX - wagonW * 1.15, ty, wagonW * 1.15, trainH, 4);
+        ctx.fillStyle = '#0f2544';
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.stroke();
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(locoX - 5, ty + 3, 4, trainH - 6);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#e0f2fe';
+        ctx.font = '800 8.5px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`#${tr.trainId}`, Math.round(locoX - wagonW * 0.6), Math.round(railMidY + 0.5));
+      }
+
+      for (let i = 0; i < tr.wagons; i++) {
+        const wx = locoX - wagonW * 1.15 - (i + 1) * (wagonW + wagonGap);
+        if (wx + wagonW < -10 || wx > cw + 10) continue;
+        ctx.shadowColor = '#10b981';
+        ctx.shadowBlur = 8;
+        drawRoundedRect(wx, ty + 1, wagonW, trainH - 2, 3);
+        ctx.fillStyle = 'rgba(6, 78, 59, 0.88)';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#34d399';
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#a7f3d0';
+        ctx.font = '800 8px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('A7', Math.round(wx + wagonW / 2), Math.round(railMidY + 0.5));
+      }
+      ctx.restore();
+    } else if (!state.activeTrain) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.font = '700 9.5px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('GLEIS 1 — GÜTERZUG-SPUR (FREI)', 16, Math.round(railMidY + 3));
+    }
+
+    const hoveredDocId = hoveredTarget && (hoveredTarget.kind === 'job' || hoveredTarget.kind === 'truck')
+      ? hoveredTarget.docId
+      : null;
+    if (hoveredDocId && tokenPosMap[hoveredDocId] && truckPosMap[hoveredDocId]) {
+      const p1 = tokenPosMap[hoveredDocId];
+      const p2 = truckPosMap[hoveredDocId];
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.bezierCurveTo(p1.x, (p1.y + p2.y) / 2, p2.x, (p1.y + p2.y) / 2, p2.x, p2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath(); ctx.arc(p1.x, p1.y, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(p2.x, p2.y, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
   }
 
   function renderCanvas() {
     if (!ctx || !state) return;
     computeLayout();
     layout.hitTargets = [];
+    const tokenPosMap = {};
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -2209,15 +2707,15 @@
       });
     }
 
-    ctx.font = '800 9.5px Inter, sans-serif';
-    ctx.fillStyle = 'rgba(141, 162, 199, 0.58)';
+    ctx.font = '700 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(186, 210, 245, 0.85)';
     ctx.textAlign = 'left';
     ctx.fillText('1. OPERATOREN & FIRMEN-SLA', 16, 13);
     const firstK = layout.keys[state.apiKeys[0].id];
-    ctx.fillText('2. DUAL-QUEUES (↑ VERSAND / ↓ DIWASS-POLL)', firstK.pipeLeftX, 13);
+    ctx.fillText('2. DUAL-QUEUES (↑ VERSAND / ↓ DIWASS-POLL)', Math.round(firstK.pipeLeftX), 13);
     ctx.textAlign = 'center';
-    ctx.fillText('3. API-KEY (1 CALL)', cw * 0.64, 13);
-    ctx.fillText('4. DIWASS & FAN-OUT BUS', layout.diwass.x, 13);
+    ctx.fillText('3. API-KEY (1 CALL)', Math.round(cw * 0.64), 13);
+    ctx.fillText('4. DIWASS & FAN-OUT BUS', Math.round(layout.diwass.x), 13);
 
     const isMaint = state.activeEvent && state.activeEvent.type === 'maintenance';
     const rushOpId = state.activeEvent && state.activeEvent.type === 'rush' ? state.activeEvent.opId : null;
@@ -2335,14 +2833,14 @@
     ctx.strokeStyle = '#38bdf8';
     ctx.stroke();
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#e0f2fe';
-    ctx.font = '900 10.5px monospace';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 11px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(state.lastFanoutCount ? `×${state.lastFanoutCount}` : '×N', fPos.x, fPos.y - 2);
-    ctx.font = '700 7.5px monospace';
-    ctx.fillStyle = '#7dd3fc';
-    ctx.fillText('FAN-OUT', fPos.x, fPos.y + 9);
+    ctx.fillText(state.lastFanoutCount ? `×${state.lastFanoutCount}` : '×N', Math.round(fPos.x), Math.round(fPos.y - 3));
+    ctx.font = '700 8.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#bae6fd';
+    ctx.fillText('FAN-OUT', Math.round(fPos.x), Math.round(fPos.y + 9));
     ctx.restore();
 
     // 5. Operator Hubs with Per-Firm SLA Bar & Rush Aura!
@@ -2383,31 +2881,31 @@
       ctx.arc(box.x + 16, box.y + box.h * 0.30, badgeR, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#070d19';
-      ctx.font = `900 ${Math.round(badgeR * 1.1)}px Inter, sans-serif`;
+      ctx.font = `800 ${Math.max(10, Math.round(badgeR * 1.15))}px "Segoe UI", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(op.id, box.x + 16, box.y + box.h * 0.30 + 0.5);
+      ctx.fillText(op.id, Math.round(box.x + 16), Math.round(box.y + box.h * 0.30 + 0.5));
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#eaf2ff';
-      ctx.font = `700 ${box.h < 44 ? 9.5 : 10.5}px Inter, sans-serif`;
-      ctx.fillText(isRush ? `🔥 ${op.name}` : op.name, box.x + 30, box.y + box.h * 0.28);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 ${box.h < 44 ? 10.5 : 11.5}px "Segoe UI", system-ui, sans-serif`;
+      ctx.fillText(isRush ? `🔥 ${op.name}` : op.name, Math.round(box.x + 30), Math.round(box.y + box.h * 0.28));
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = lvl('rebalance') >= 1 ? '#fde047' : '#8da2c7';
-      ctx.font = '800 8.5px monospace';
-      ctx.fillText(key ? key.name : op.keyId, box.x + box.w - 8, box.y + box.h * 0.28);
+      ctx.fillStyle = lvl('rebalance') >= 1 ? '#fde047' : '#cbd5e1';
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(key ? key.name : op.keyId, Math.round(box.x + box.w - 8), Math.round(box.y + box.h * 0.28));
 
       // Middle row: Specialization + Queue counts
       ctx.textAlign = 'left';
-      ctx.fillStyle = op.specClass === 'annex' ? '#34d399' : op.specClass === 'notif' ? '#fde047' : op.specClass === 'movement' ? '#fb923c' : '#7dd3fc';
-      ctx.font = '700 8.5px monospace';
-      ctx.fillText(op.specLabel, box.x + 10, box.y + box.h * 0.60);
+      ctx.fillStyle = op.specClass === 'annex' ? '#6ee7b7' : op.specClass === 'notif' ? '#fef08a' : op.specClass === 'movement' ? '#fdba74' : '#bae6fd';
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(op.specLabel, Math.round(box.x + 10), Math.round(box.y + box.h * 0.61));
 
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '700 8.5px monospace';
-      ctx.fillText(`↑${outCnt} ↓${inCnt} · ${Math.round(op.sla)}%`, box.x + box.w - 8, box.y + box.h * 0.60);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(`↑${outCnt} ↓${inCnt} · ${Math.round(op.sla)}%`, Math.round(box.x + box.w - 8), Math.round(box.y + box.h * 0.61));
 
       // Bottom Per-Firm SLA Bar!
       const barX = box.x + 10;
@@ -2450,13 +2948,13 @@
         ctx.strokeStyle = congested ? 'rgba(239, 68, 68, 0.8)' : isSend ? 'rgba(168, 85, 247, 0.5)' : 'rgba(56, 189, 248, 0.55)';
         ctx.stroke();
 
-        ctx.font = '800 8px monospace';
+        ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillStyle = isSend ? 'rgba(216, 180, 254, 0.75)' : 'rgba(125, 211, 252, 0.8)';
+        ctx.fillStyle = isSend ? '#e9d5ff' : '#bae6fd';
         ctx.fillText(
           isSend ? `↑ VERSAND (${jobs.length}) →` : `← ↓ DIWASS-POLL (${jobs.length})`,
-          kp.pipeLeftX + 10,
-          isSend ? yTop - 4 : yTop + lh + 9
+          Math.round(kp.pipeLeftX + 10),
+          Math.round(isSend ? yTop - 5 : yTop + lh + 11)
         );
 
         const maxVis = Math.max(5, Math.floor((pipeW - 18) / 29));
@@ -2494,10 +2992,13 @@
           const compMult = getDocComplexityMult(mult);
           const compLabel = mult >= 4 ? 'Schwer' : mult === 3 ? 'Mittel' : 'Einfach';
 
+          tokenPosMap[job.docId] = { x: tx, y: ty };
+
           layout.hitTargets.push({
             kind: 'job',
             keyId: key.id,
             jobId: job.id,
+            docId: job.docId,
             x: tx - 13, y: ty - lh / 2, w: 26, h: lh,
             tooltip: `<strong>${job.docId}</strong> · ${job.isUpdate ? '<span style="color:#38bdf8">↻ UPDATE</span>' : '<span style="color:#4ade80">+ NEU</span>'}${phaseInfo}<br>Beteiligte: <strong>×${mult} (${compLabel}, ×${compMult.toFixed(2)} Dauer)</strong> · OP-${job.operatorId}${bloat > 1.05 ? ` · 🐘×${bloat.toFixed(1)}` : ''}<br>Timeout: <strong>${Math.ceil(job.timeout)}s</strong><br><span style="color:#38bdf8">Linksklick: Vorziehen 📌</span> · <span style="color:#fca5a5">Rechtsklick: Drop (-${DOC_DROP_SLA_PENALTY}% SLA)</span>`,
           });
@@ -2525,15 +3026,15 @@
       const qHigh = key.queue.length >= Math.floor(maxCap * 0.78);
 
       // Total queue capacity counter above the dual pipes
-      ctx.font = '800 8.5px monospace';
+      ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillStyle = qFull ? '#ef4444' : qHigh ? '#fbbf24' : '#64748b';
+      ctx.fillStyle = qFull ? '#fca5a5' : qHigh ? '#fde047' : '#cbd5e1';
       ctx.fillText(
         qFull
           ? `🚨 VOLL ${key.queue.length}/${maxCap} · OVERFLOW IN ${Math.max(0.1, 4 - (key.overflowTimer || 0)).toFixed(1)}s!`
           : `KAPAZITÄT: ${key.queue.length}/${maxCap}`,
-        kp.pipeRightX,
-        kp.sendY - lh / 2 - 4
+        Math.round(kp.pipeRightX),
+        Math.round(kp.sendY - lh / 2 - 5)
       );
 
       ctx.save();
@@ -2563,32 +3064,32 @@
         });
 
         const remSim = Math.max(0, call.simTotal * (1 - pct));
-        ctx.font = '800 9.5px monospace';
+        ctx.font = '700 10.5px "Segoe UI", system-ui, sans-serif';
         ctx.textAlign = 'center';
         if (stalled) {
-          ctx.fillStyle = '#fca5a5';
-          ctx.fillText('⚡ KLICK KICK!', kp.gateX, kp.cy + kp.gateR + 15);
+          ctx.fillStyle = '#fecaca';
+          ctx.fillText('⚡ KLICK KICK!', Math.round(kp.gateX), Math.round(kp.cy + kp.gateR + 16));
         } else if (willTimeout) {
-          ctx.fillStyle = '#fca5a5';
-          ctx.fillText(`⚠️ >TIMEOUT (${formatSimTimer(remSim)})`, kp.gateX, kp.cy + kp.gateR + 15);
+          ctx.fillStyle = '#fecaca';
+          ctx.fillText(`⚠️ >TIMEOUT (${formatSimTimer(remSim)})`, Math.round(kp.gateX), Math.round(kp.cy + kp.gateR + 16));
         } else {
           ctx.fillStyle = dirColor;
-          ctx.fillText(`${call.direction === 'OUT' ? '↑SEND' : '↓POLL'} ${formatSimTimer(remSim)}`, kp.gateX, kp.cy + kp.gateR + 15);
+          ctx.fillText(`${call.direction === 'OUT' ? '↑SEND' : '↓POLL'} ${formatSimTimer(remSim)}`, Math.round(kp.gateX), Math.round(kp.cy + kp.gateR + 16));
         }
       } else {
         ctx.font = `${Math.round(kp.gateR * 0.8)}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(isMaint ? '🔧' : '🔑', kp.gateX, kp.cy + 1);
-        ctx.font = '700 9px monospace';
-        ctx.fillStyle = isMaint ? '#fbbf24' : '#64748b';
-        ctx.fillText(isMaint ? 'WARTUNG' : 'IDLE', kp.gateX, kp.cy + kp.gateR + 14);
+        ctx.fillText(isMaint ? '🔧' : '🔑', Math.round(kp.gateX), Math.round(kp.cy + 1));
+        ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
+        ctx.fillStyle = isMaint ? '#fde047' : '#94a3b8';
+        ctx.fillText(isMaint ? 'WARTUNG' : 'IDLE', Math.round(kp.gateX), Math.round(kp.cy + kp.gateR + 15));
       }
 
-      ctx.font = '800 10px monospace';
+      ctx.font = '800 11px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText(key.name, kp.gateX, kp.cy - kp.gateR - 9);
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(key.name, Math.round(kp.gateX), Math.round(kp.cy - kp.gateR - 10));
 
       layout.hitTargets.push({
         kind: 'gate',
@@ -2643,25 +3144,28 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffffff';
-    ctx.font = '900 12px Inter, sans-serif';
-    ctx.fillText(isMaint ? '🔧 WARTUNG' : 'DIWASS', dPos.x, dPos.y - 6);
-    ctx.font = '800 9px monospace';
-    ctx.fillStyle = isMaint ? '#fde68a' : mismatch ? '#fecaca' : announced ? '#fde047' : '#bae6fd';
+    ctx.font = '800 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(isMaint ? '🔧 WARTUNG' : 'DIWASS', Math.round(dPos.x), Math.round(dPos.y - 7));
+    ctx.font = '700 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = isMaint ? '#fef08a' : mismatch ? '#fecaca' : announced ? '#fef08a' : '#e0f2fe';
     ctx.fillText(
       isMaint
         ? `${Math.ceil(state.activeEvent.remaining)}s`
         : announced
         ? `v2.${state.announcedSchemaMinor} IN ${Math.max(1, Math.ceil(state.schemaSwitchIn))}s`
         : `XSD v2.${state.euSchemaMinor}${mismatch ? '!' : ''}`,
-      dPos.x,
-      dPos.y + 8
+      Math.round(dPos.x),
+      Math.round(dPos.y + 9)
     );
 
-    ctx.fillStyle = state.isNight ? '#38bdf8' : '#fbbf24';
-    ctx.font = '700 9.5px monospace';
-    ctx.fillText(state.isNight ? `🌙 BATCH ×${getLatencyMultiplier().toFixed(2)}` : '☀️ LAG ×2.0', dPos.x, dPos.y - dr - 19);
+    ctx.fillStyle = state.isNight ? '#7dd3fc' : '#fde047';
+    ctx.font = '700 10.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(state.isNight ? `🌙 BATCH ×${getLatencyMultiplier().toFixed(2)}` : '☀️ LAG ×2.0', Math.round(dPos.x), Math.round(dPos.y - dr - 20));
 
-    // 8. FX Layer
+    // 8. Live Physical Highway, Phase Trucks, 20-Wagon Rail Track & Hover Sync Lines!
+    renderLogisticsBand(tokenPosMap);
+
+    // 9. FX Layer
     fx.rings.forEach((r) => {
       ctx.save();
       ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
@@ -2767,6 +3271,8 @@
 
     document.getElementById('game-version').textContent = GAME_VERSION;
     document.getElementById('hud-money').textContent = `€ ${state.money}`;
+    const budgetCard = document.getElementById('budget-card');
+    if (budgetCard) budgetCard.classList.toggle('earn-pop', state.budgetPopTimer > 0);
     document.getElementById('hud-delivered').textContent = state.delivered;
     document.getElementById('hud-dedup').textContent = `⚡${state.dedupSaved}`;
     document.getElementById('hud-timeouts').textContent = state.timeouts;
@@ -2841,21 +3347,30 @@
   }
 
   function renderEventPill() {
+    const trainBanner = document.getElementById('train-alarm-banner');
+    if (trainBanner) {
+      if (state.activeTrain) {
+        trainBanner.classList.remove('hidden');
+        const tr = state.activeTrain;
+        const op = getOperator(tr.opId);
+        const txt = tr.warningSec > 0
+          ? `🚨 ZUG-ALARM! GÜTERZUG #${tr.trainId} (${op ? op.name : ''}) — 20× ANNEX VII ROLLT IN ${Math.ceil(tr.warningSec)}s EIN!`
+          : `🚂 GÜTERZUG #${tr.trainId} AUF GLEIS 1 — ${tr.spawnedCreate}/20 ANLAGEN · ${tr.spawnedUpdate}/20 UPDATES!`;
+        document.getElementById('train-alarm-text').textContent = txt;
+      } else {
+        trainBanner.classList.add('hidden');
+      }
+    }
+
     const pill = document.getElementById('event-pill');
     const ev = state.activeEvent;
-    if (!ev) {
+    if (!ev || ev.type === 'train') {
       pill.classList.add('hidden');
       return;
     }
     pill.classList.remove('hidden', 'audit', 'rush', 'train');
     const sec = Math.max(1, Math.ceil(ev.remaining));
-    if (ev.type === 'train') {
-      pill.classList.add('train');
-      const op = getOperator(ev.opId);
-      document.getElementById('event-pill-icon').textContent = '🚂';
-      document.getElementById('event-pill-title').textContent = `GÜTERZUG #${ev.trainId}: ${ev.wagons}× ANNEX VII (OP-${ev.opId})`;
-      document.getElementById('event-pill-sub').textContent = `${op ? op.name : ''} · Anlage + Update-Welle · noch ${sec}s`;
-    } else if (ev.type === 'maintenance') {
+    if (ev.type === 'maintenance') {
       document.getElementById('event-pill-icon').textContent = '🔧';
       document.getElementById('event-pill-title').textContent = 'DIWASS WARTUNGSFENSTER';
       document.getElementById('event-pill-sub').textContent = `Calls pausiert · noch ${sec}s`;
