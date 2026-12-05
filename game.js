@@ -2,7 +2,7 @@
   'use strict';
 
   // ==================== CONFIGURATION ====================
-  const GAME_VERSION = 'v1.2';
+  const GAME_VERSION = 'v1.2.1';
 
   const DOC_TYPES = {
     annex: {
@@ -1014,13 +1014,13 @@
     renderUI();
   }
 
-  // ==================== EU CRISIS EVENTS (INCL. 20-ANNEX-VII FREIGHT TRAIN!) ====================
+  // ==================== EU CRISIS EVENTS (INCL. 10-ANNEX-VII FREIGHT TRAIN!) ====================
   function triggerFreightTrainEvent() {
     const annexOps = state.operators.filter((o) => o.weights.annex >= 0.5);
     const op = annexOps.length ? pickRandom(annexOps) : pickRandom(state.operators);
     const trainId = Math.floor(10 + Math.random() * 89);
-    const wagonCount = 20;
-    const participants = pickParticipants(op.id, 2, Math.min(3, state.operators.length));
+    const wagonCount = 10;
+    const participants = pickParticipants(op.id, 2, 2);
     const docIds = Array.from({ length: wagonCount }, (_, i) => `ZUG${trainId}-A7.${String(i + 1).padStart(2, '0')}`);
 
     state.activeTrain = {
@@ -1035,20 +1035,23 @@
       docIds,
     };
 
-    state.activeEvent = { type: 'train', duration: 24, remaining: 24, opId: op.id, wagons: wagonCount, trainId };
+    state.activeEvent = { type: 'train', duration: 22, remaining: 22, opId: op.id, wagons: wagonCount, trainId };
     playSfx('railbell');
     const pos = layout.operators[op.id];
     if (pos) {
       spawnRing(pos.cx, pos.cy, '#10b981', 75, 0.8);
       spawnFloat(pos.rightX + 24, pos.cy - 16, `🚨 ZUG #${trainId} IN 5s!`, '#fde047');
     }
-    addLog(`🚨 ZUG-ALARM! GÜTERZUG #${trainId} (20× Annex VII) rollt in 5s bei OP-${op.id} ${op.name} ein!`, 'bad');
+    addLog(`🚨 ZUG-ALARM! GÜTERZUG #${trainId} (${wagonCount}× Annex VII) rollt in 5s bei OP-${op.id} ${op.name} ein!`, 'bad');
   }
 
   function triggerRandomEuEvent() {
     if (state.activeEvent) return;
-    // Higher chance for Freight Train as Endgame progresses!
-    const pool = state.dayCount >= 2
+    // Don't drop a Freight Train right at the start of Day 1 before the player can prepare!
+    const trainUnlocked = state.dayCount >= 2 || state.elapsed >= 75;
+    const pool = !trainUnlocked
+      ? ['maintenance', 'rush', 'audit']
+      : state.dayCount >= 3
       ? ['train', 'train', 'maintenance', 'rush', 'audit']
       : ['train', 'maintenance', 'rush', 'audit'];
     const type = pickRandom(pool);
@@ -1652,7 +1655,7 @@
       }
     });
 
-    // 6b. Physical 20-Wagon Freight Train (5s Alarm -> Rolls across track spawning 20 Annex VII + 20 Updates!)
+    // 6b. Physical 10-Wagon Freight Train (5s Alarm -> Rolls across track spawning 10 Annex VII + 10 Updates!)
     if (state.activeTrain) {
       const tr = state.activeTrain;
       if (tr.warningSec > 0) {
@@ -1662,8 +1665,8 @@
           playSfx('railbell');
         }
       } else {
-        tr.x += simDt * 0.125;
-        const wagonSpacing = 0.058;
+        tr.x += simDt * 0.10;
+        const wagonSpacing = 0.072;
         while (tr.spawnedCreate < tr.wagons) {
           const wagonFrontX = tr.x - 0.07 - tr.spawnedCreate * wagonSpacing;
           if (wagonFrontX >= 0.04) {
@@ -2588,8 +2591,8 @@
     if (state.activeTrain && state.activeTrain.warningSec <= 0) {
       const tr = state.activeTrain;
       const locoX = tr.x * cw;
-      const wagonW = cw * 0.052;
-      const wagonGap = cw * 0.006;
+      const wagonW = cw * 0.064;
+      const wagonGap = cw * 0.008;
       const trainH = Math.max(16, rd.railH - 6);
       const ty = railMidY - trainH / 2;
 
@@ -3354,8 +3357,8 @@
         const tr = state.activeTrain;
         const op = getOperator(tr.opId);
         const txt = tr.warningSec > 0
-          ? `🚨 ZUG-ALARM! GÜTERZUG #${tr.trainId} (${op ? op.name : ''}) — 20× ANNEX VII ROLLT IN ${Math.ceil(tr.warningSec)}s EIN!`
-          : `🚂 GÜTERZUG #${tr.trainId} AUF GLEIS 1 — ${tr.spawnedCreate}/20 ANLAGEN · ${tr.spawnedUpdate}/20 UPDATES!`;
+          ? `🚨 ZUG-ALARM! GÜTERZUG #${tr.trainId} (${op ? op.name : ''}) — ${tr.wagons}× ANNEX VII ROLLT IN ${Math.ceil(tr.warningSec)}s EIN!`
+          : `🚂 GÜTERZUG #${tr.trainId} AUF GLEIS 1 — ${tr.spawnedCreate}/${tr.wagons} ANLAGEN · ${tr.spawnedUpdate}/${tr.wagons} UPDATES!`;
         document.getElementById('train-alarm-text').textContent = txt;
       } else {
         trainBanner.classList.add('hidden');
