@@ -2,7 +2,7 @@
   'use strict';
 
   // ==================== CONFIGURATION ====================
-  const GAME_VERSION = 'v1.2.1';
+  const GAME_VERSION = 'v1.3';
 
   const DOC_TYPES = {
     annex: {
@@ -43,12 +43,14 @@
     },
   };
 
-  // Authentic DIWASS Movement lifecycle phases
+  // Authentic DIWASS Movement & Annex VII lifecycle phases
   const MOVEMENT_PHASE_LABELS = {
-    ANMELDEN: { short: 'ANM', label: 'Anmelden (Pre-Notif)' },
+    ANLAGE: { short: 'ANL', label: 'Anlage (Wartet)' },
+    ANMELDEN: { short: 'ANM', label: 'Anmelden (Schranke-Halt)' },
     MOVING: { short: 'MOV', label: 'Moving (Transit)' },
-    RECEIVED: { short: 'REC', label: 'Received (Annahme)' },
-    COMPLETION: { short: 'END', label: 'Completion (Abschluss)' },
+    RECEIVED: { short: 'REC', label: 'Received (Waage-Halt)' },
+    COMPLETION: { short: 'END', label: 'Completion (Tor-Halt)' },
+    DONE: { short: '✓', label: 'Abgeschlossen (Ausfahrt)' },
   };
 
   // Multi-level Central System Upgrades (Lv 0 -> 3) with 10–28s implementation time!
@@ -93,8 +95,8 @@
       trainSecs: [10, 17, 25],
       descs: [
         'Lv.1: Firmen per Klick zwischen API-Keys umhängen.',
-        'Lv.2: API-Key Split-Kosten -20% & +3 Stau-Toleranz.',
-        'Lv.3: Split-Kosten -40% & +6 Stau-Toleranz pro Key.',
+        'Lv.2: API-Key Split-Kosten -20% & +6 Stau-Toleranz (36).',
+        'Lv.3: Split-Kosten -40% & +12 Stau-Toleranz (42) pro Key.',
       ],
     },
     {
@@ -214,7 +216,7 @@
       specClass: 'annex',
       volumeLabel: 'Sehr Hoch',
       volumeLevel: 3,
-      baseIntervalSec: 11.5,
+      baseIntervalSec: 14.5,
       weights: { annex: 0.88, movement: 0.11, notif: 0.01 },
       color: '#ec4899',
       bonus: 75,
@@ -262,7 +264,7 @@
       specClass: 'annex',
       volumeLabel: 'Extrem',
       volumeLevel: 3,
-      baseIntervalSec: 9.5,
+      baseIntervalSec: 12.0,
       weights: { annex: 0.92, movement: 0.07, notif: 0.01 },
       color: '#6366f1',
       bonus: 110,
@@ -443,7 +445,7 @@
           specClass: 'annex',
           volumeLabel: 'Hoch',
           volumeLevel: 3,
-          baseIntervalSec: 11.5,
+          baseIntervalSec: 15.0,
           nextSpawnIn: 4.5,
           weights: { annex: 0.87, movement: 0.12, notif: 0.01 },
           color: '#38bdf8',
@@ -460,7 +462,7 @@
           specClass: 'movement',
           volumeLabel: 'Mittel',
           volumeLevel: 2,
-          baseIntervalSec: 17,
+          baseIntervalSec: 19,
           nextSpawnIn: 8.5,
           weights: { annex: 0.42, movement: 0.53, notif: 0.05 },
           color: '#a855f7',
@@ -494,7 +496,7 @@
           specClass: 'mixed',
           volumeLabel: 'Mittel',
           volumeLevel: 2,
-          baseIntervalSec: 18,
+          baseIntervalSec: 21,
           nextSpawnIn: 10,
           weights: { annex: 0.56, movement: 0.37, notif: 0.07 },
           color: '#f59e0b',
@@ -513,9 +515,10 @@
 
       notifications: [],
       movements: {},
-      trucks: [],          // Live physical trucks synced 1:1 to Annex VII & Movement docs!
-      activeTrain: null,   // Visual 20-wagon freight train + 5s railway crossing alarm!
+      trucks: [],            // Live physical trucks synced 1:1 to Annex VII & Movement docs!
+      activeTrain: null,     // Visual 10-wagon freight train + 5s railway crossing alarm!
       barrierOpenTimer: 0,
+      completionGateTimer: 0,
       budgetPopTimer: 0,
       trainQueues: [],
       crossKeyCache: {},
@@ -553,7 +556,7 @@
     const disc = [1.0, 1.0, 0.80, 0.60][lvl('rebalance')] ?? 0.60;
     return Math.round(base * disc);
   }
-  function getMaxQueueCapacity() { return 22 + ([0, 0, 4, 8][lvl('rebalance')] ?? 8); }
+  function getMaxQueueCapacity() { return 30 + ([0, 0, 6, 12][lvl('rebalance')] ?? 12); }
   function getEndgamePressure() {
     // Continuous endless pressure ramp: Day 1 ~1.0x, Day 2 ~1.28x, Day 3 ~1.65x, Day 4 ~2.15x, Day 5+ keeps climbing!
     const dayProgress = Math.max(0, (state.dayCount - 1) + (state.timeOfDay - 8 / 24));
@@ -727,7 +730,7 @@
     if (type !== 'annex' && type !== 'movement') return null;
     let truck = findTruck(docId);
     if (!truck) {
-      if (state.trucks.length >= 26) {
+      if (state.trucks.length >= 36) {
         const doneIdx = state.trucks.findIndex((t) => t.done);
         if (doneIdx !== -1) state.trucks.splice(doneIdx, 1);
         else state.trucks.shift();
@@ -741,7 +744,7 @@
         multiplier,
         lane,
         x: 0.015,
-        targetX: Math.max(0.04, 0.165 - waitingCount * 0.048),
+        targetX: Math.max(0.035, 0.165 - waitingCount * 0.046),
         phase: 'ANMELDEN',
         waitingDir: 'OUT',
         errorTimer: 0,
@@ -773,19 +776,25 @@
     if (phase === 'ANMELDEN' || phase === 'ANLAGE') {
       if (truck.phase === 'ANMELDEN') {
         const idx = state.trucks.filter((t) => t.phase === 'ANMELDEN' && t.lane === truck.lane).indexOf(truck);
-        truck.targetX = Math.max(0.04, 0.165 - Math.max(0, idx) * 0.048);
+        truck.targetX = Math.max(0.035, 0.165 - Math.max(0, idx) * 0.046);
       }
     } else if (phase === 'MOVING' || phase === 'UPDATE') {
       if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
       truck.phase = 'MOVING';
-      truck.targetX = Math.min(0.62, Math.max(0.30, truck.x + 0.18 + Math.random() * 0.08));
+      truck.targetX = Math.min(0.58, Math.max(0.32, truck.x + 0.17 + Math.random() * 0.06));
     } else if (phase === 'RECEIVED') {
       if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
       truck.phase = 'RECEIVED';
-      truck.targetX = 0.75 + (truck.lane === 0 ? -0.015 : 0.02);
+      const idx = state.trucks.filter((t) => t.phase === 'RECEIVED' && t.lane === truck.lane && t !== truck).length;
+      truck.targetX = Math.max(0.65, 0.755 - idx * 0.042);
     } else if (phase === 'COMPLETION') {
       if (truck.phase === 'ANMELDEN') state.barrierOpenTimer = 1.25;
       truck.phase = 'COMPLETION';
+      const idx = state.trucks.filter((t) => t.phase === 'COMPLETION' && t.lane === truck.lane && t !== truck).length;
+      truck.targetX = Math.max(0.83, 0.905 - idx * 0.040);
+    } else if (phase === 'DONE') {
+      state.completionGateTimer = 1.35;
+      truck.phase = 'DONE';
       truck.targetX = 1.14;
       truck.done = true;
     }
@@ -793,6 +802,7 @@
 
   function stepTrucks(simDt) {
     if (state.barrierOpenTimer > 0) state.barrierOpenTimer = Math.max(0, state.barrierOpenTimer - simDt);
+    if (state.completionGateTimer > 0) state.completionGateTimer = Math.max(0, state.completionGateTimer - simDt);
     if (state.budgetPopTimer > 0) state.budgetPopTimer = Math.max(0, state.budgetPopTimer - simDt);
 
     const waitingMap = {};
@@ -803,12 +813,22 @@
       });
     });
 
+    // Dynamically pack trucks neatly behind all 3 physical checkpoints (Schranke, Waage, Ausgangstor)
     [0, 1].forEach((lane) => {
-      let slot = 0;
+      let anmSlot = 0;
+      let recSlot = 0;
+      let compSlot = 0;
       state.trucks.forEach((t) => {
-        if (t.lane === lane && t.phase === 'ANMELDEN') {
-          t.targetX = Math.max(0.035, 0.165 - slot * 0.048);
-          slot++;
+        if (t.lane !== lane) return;
+        if (t.phase === 'ANMELDEN') {
+          t.targetX = Math.max(0.035, 0.165 - anmSlot * 0.046);
+          anmSlot++;
+        } else if (t.phase === 'RECEIVED') {
+          t.targetX = Math.max(0.65, 0.755 - recSlot * 0.042);
+          recSlot++;
+        } else if (t.phase === 'COMPLETION') {
+          t.targetX = Math.max(0.83, 0.905 - compSlot * 0.040);
+          compSlot++;
         }
       });
     });
@@ -824,7 +844,7 @@
         continue;
       }
 
-      const speed = t.phase === 'COMPLETION' ? 0.34 : t.type === 'annex' ? 0.22 : 0.14;
+      const speed = t.phase === 'DONE' ? 0.34 : t.type === 'annex' ? 0.21 : 0.145;
       const effSpeed = t.errorTimer > 0 ? speed * 0.15 : speed;
       const diff = t.targetX - t.x;
       if (Math.abs(diff) > 0.002) {
@@ -865,20 +885,40 @@
 
     let phase = opts.phase || (type === 'movement' ? 'ANMELDEN' : type === 'annex' ? (isUpdate ? 'UPDATE' : 'ANLAGE') : 'ANTRAG');
 
-    // Register multi-phase Movement lifecycle: ANMELDEN -> MOVING (1-2x) -> RECEIVED -> COMPLETION!
+    // Register multi-phase lifecycle with physical truck halts & document updates!
+    // Movement: ANMELDEN -> MOVING (1-2x) -> RECEIVED (Halt + Update) -> COMPLETION (Halt + Update) -> DONE
+    // Road Annex VII: ANLAGE -> RECEIVED (Halt + Update) -> COMPLETION (Halt + Update) -> DONE
     if (type === 'movement' && !state.movements[docId]) {
-      const movingSteps = Math.random() < 0.55 ? ['MOVING', 'MOVING'] : ['MOVING'];
+      const movingSteps = Math.random() < 0.50 ? ['MOVING', 'MOVING'] : ['MOVING'];
       state.movements[docId] = {
         docId,
+        type: 'movement',
         parentNotifId: opts.parentNotifId || null,
         participants,
         stages: ['ANMELDEN', ...movingSteps, 'RECEIVED', 'COMPLETION'],
         stageIdx: 0,
         deliveredForStage: [],
+        awaitingArrival: false,
+        dwellTimer: 0,
         nextPhaseIn: 0,
         completed: false,
       };
       phase = 'ANMELDEN';
+    } else if (type === 'annex' && !opts.isTrain && !state.movements[docId]) {
+      state.movements[docId] = {
+        docId,
+        type: 'annex',
+        parentNotifId: null,
+        participants,
+        stages: ['ANLAGE', 'RECEIVED', 'COMPLETION'],
+        stageIdx: 0,
+        deliveredForStage: [],
+        awaitingArrival: false,
+        dwellTimer: 0,
+        nextPhaseIn: 0,
+        completed: false,
+      };
+      phase = 'ANLAGE';
     }
 
     const maxTimeout = Math.round(cfg.timeoutSec * getTimeoutBonus(type));
@@ -921,8 +961,10 @@
 
     enqueueJob(job);
 
-    // Create or sync the physical truck on the lower Highway!
-    ensureTruckForDoc(docId, type, sender.id, phase, participants.length);
+    // Create or sync the physical truck on the lower Highway (freight train wagons stay on Gleis 1!)
+    if (!opts.isTrain) {
+      ensureTruckForDoc(docId, type, sender.id, phase, participants.length);
+    }
 
     const opPos = layout.operators[sender.id];
     const keyPos = layout.keys[sender.keyId];
@@ -968,9 +1010,8 @@
       type = activeNotifs.length === 0 && op.weights.notif >= 0.2 ? 'notif' : 'annex';
     }
 
-    // Small chance an Annex VII is a correction/update (`↻ UPD`)
-    const isUpdate = type === 'annex' && state.nextDocCounter.annex > 3 && Math.random() < 0.22;
-    createOutboundDocument(type, { senderId: op.id, isUpdate });
+    // Fresh road documents start as + NEU; RECEIVED & COMPLETION stages generate authentic ↻ UPD updates!
+    createOutboundDocument(type, { senderId: op.id, isUpdate: false });
   }
 
   // ==================== FIRM ONBOARDING (PLAYER CHOICE!) ====================
@@ -1125,11 +1166,6 @@
       if (call.type === 'notif') {
         const notif = getNotifByDocId(call.docId);
         if (notif && !notif.closed) notif.status = `FAN-OUT ×${fanCount}`;
-      } else if (call.type === 'annex') {
-        updateTruckPhase(call.docId, 'MOVING');
-      } else if (call.type === 'movement') {
-        if (call.phase === 'MOVING') updateTruckPhase(call.docId, 'MOVING');
-        else if (call.phase === 'RECEIVED') updateTruckPhase(call.docId, 'RECEIVED');
       }
 
       // Movement on a Notification -> counts once on ANMELDEN (new movement) to bloat parent Notification!
@@ -1289,29 +1325,29 @@
           }
         }
 
-        // Advance Annex VII truck to COMPLETION once delivered!
-        if (call.type === 'annex') {
-          updateTruckPhase(call.docId, 'COMPLETION');
-        }
-
-        // Advance Movement Lifecycle: ANMELDEN -> MOVING (1-2x) -> RECEIVED -> COMPLETION -> DONE!
-        if (call.type === 'movement' && state.movements[call.docId]) {
+        // Advance Movement & Road Annex VII Lifecycles (with real halts + updates at RECEIVED & COMPLETION!)
+        if ((call.type === 'movement' || call.type === 'annex') && state.movements[call.docId]) {
           const mov = state.movements[call.docId];
           if (!mov.completed && mov.stages[mov.stageIdx] === call.phase && !mov.deliveredForStage.includes(opId)) {
             mov.deliveredForStage.push(opId);
             if (mov.deliveredForStage.length >= mov.participants.length) {
               if (mov.stageIdx >= mov.stages.length - 1) {
                 mov.completed = true;
-                const bonus = 35 + mov.participants.length * 10;
+                mov.awaitingArrival = false;
+                const bonus = mov.type === 'annex' ? 18 : 35 + mov.participants.length * 10;
                 addMoney(bonus);
-                updateTruckPhase(mov.docId, 'COMPLETION');
+                updateTruckPhase(mov.docId, 'DONE');
                 if (keyPos) spawnFloat(keyPos.gateX, keyPos.cy - 54, `✅ ${mov.docId} COMPLETION (+€${bonus})`, '#4ade80');
-                addLog(`✅ ${mov.docId} abgeschlossen (Completion)! +€${bonus} Abschluss-Bonus.`, 'good');
+                addLog(`✅ ${mov.docId} abgeschlossen (Completion)! Ausfahrt frei +€${bonus}.`, 'good');
               } else {
                 mov.stageIdx++;
                 mov.deliveredForStage = [];
-                mov.nextPhaseIn = 4.5 + Math.random() * 3.5;
-                updateTruckPhase(mov.docId, mov.stages[mov.stageIdx]);
+                const nextStage = mov.stages[mov.stageIdx];
+                updateTruckPhase(mov.docId, nextStage);
+                // Truck rolls to the next checkpoint (MOVING / RECEIVED Waage / COMPLETION Tor), stops, then fires the update!
+                mov.awaitingArrival = true;
+                mov.dwellTimer = nextStage === 'MOVING' ? 1.8 : 0.65;
+                mov.nextPhaseIn = 9.5;
               }
             }
           }
@@ -1676,6 +1712,7 @@
               senderId: tr.opId,
               participants: tr.participants,
               isUpdate: false,
+              isTrain: true,
               phase: 'ANLAGE',
             });
           } else break;
@@ -1689,6 +1726,7 @@
               senderId: tr.opId,
               participants: tr.participants,
               isUpdate: true,
+              isTrain: true,
               phase: 'UPDATE',
             });
           } else break;
@@ -1703,14 +1741,21 @@
     // Step live physical trucks on the Highway!
     stepTrucks(simDt);
 
-    // 6c. Movement Lifecycle Phase Transitions (ANMELDEN -> MOVING -> RECEIVED -> COMPLETION)
+    // 6c. Checkpoint-Arrival Lifecycle Updates (Truck halts at MOVING / RECEIVED / COMPLETION -> fires real DIWASS ↻ Update!)
     Object.values(state.movements).forEach((mov) => {
-      if (mov.completed || mov.nextPhaseIn <= 0) return;
+      if (mov.completed || !mov.awaitingArrival) return;
       mov.nextPhaseIn -= simDt;
-      if (mov.nextPhaseIn <= 0) {
+      const truck = findTruck(mov.docId);
+      const arrived = !truck || Math.abs(truck.targetX - truck.x) <= 0.012;
+      if (arrived) {
+        mov.dwellTimer -= simDt;
+      }
+      if ((arrived && mov.dwellTimer <= 0) || mov.nextPhaseIn <= 0) {
+        mov.awaitingArrival = false;
+        mov.nextPhaseIn = 0;
         const nextPhase = mov.stages[mov.stageIdx];
         const senderId = pickRandom(mov.participants);
-        createOutboundDocument('movement', {
+        createOutboundDocument(mov.type || 'movement', {
           docId: mov.docId,
           senderId,
           participants: mov.participants,
@@ -1718,6 +1763,13 @@
           isUpdate: true,
           phase: nextPhase,
         });
+        if (truck && layout.road) {
+          const rd = layout.road;
+          const laneYs = [rd.highwayTop + rd.highwayH * 0.28, rd.highwayTop + rd.highwayH * 0.72];
+          const shortTag = nextPhase === 'RECEIVED' ? '↑ REC UPD' : nextPhase === 'COMPLETION' ? '↑ END UPD' : '↑ MOV UPD';
+          const tagCol = nextPhase === 'RECEIVED' ? '#38bdf8' : nextPhase === 'COMPLETION' ? '#34d399' : '#fdba74';
+          spawnFloat(Math.round(truck.x * cw), Math.round(laneYs[truck.lane] - 12), shortTag, tagCol);
+        }
       }
     });
 
@@ -1917,6 +1969,7 @@
     if (idx === -1) return;
     const [job] = key.queue.splice(idx, 1);
     state.droppedCount++;
+    if (state.movements[job.docId]) state.movements[job.docId].completed = true;
     updateTruckPhase(job.docId, 'DROPPED');
     playSfx('error');
     const kp = layout.keys[keyId];
@@ -1936,6 +1989,7 @@
     const call = key.activeCall;
     key.activeCall = null;
     state.droppedCount++;
+    if (state.movements[call.docId]) state.movements[call.docId].completed = true;
     updateTruckPhase(call.docId, 'DROPPED');
     playSfx('error');
     const kp = layout.keys[keyId];
@@ -2178,9 +2232,12 @@
       highwayH: Math.round((roadH - 22) * 0.62),
       railTop: roadTop + 18 + Math.round((roadH - 22) * 0.62) + 5,
       railH: Math.max(24, Math.round((roadH - 22) * 0.34)),
-      barrierX: Math.round(cw * 0.21),
-      scaleX1: Math.round(cw * 0.71),
-      scaleX2: Math.round(cw * 0.82),
+      barrierX: Math.round(cw * 0.205),
+      scaleX1: Math.round(cw * 0.655),
+      scaleX2: Math.round(cw * 0.785),
+      compX1: Math.round(cw * 0.825),
+      compX2: Math.round(cw * 0.935),
+      compGateX: Math.round(cw * 0.942),
     };
 
     const opW = Math.min(182, Math.max(148, cw * 0.15));
@@ -2362,13 +2419,17 @@
   function drawNeonTruck(x, y, truck, isHover) {
     const isMov = truck.type === 'movement';
     const isErr = truck.errorTimer > 0;
-    const isDone = truck.phase === 'COMPLETION';
+    const isDone = truck.phase === 'DONE';
+    const isMovingNow = Math.abs(truck.targetX - truck.x) > 0.014;
+    const isHaltedAtCheckpoint = !isMovingNow && !isDone && (truck.phase === 'ANMELDEN' || truck.phase === 'RECEIVED' || truck.phase === 'COMPLETION');
     const w = isMov ? 40 : 28;
     const h = isMov ? 16 : 13;
     const bodyCol = isErr
       ? '#ef4444'
       : isDone
       ? '#34d399'
+      : truck.phase === 'RECEIVED' && isHaltedAtCheckpoint
+      ? '#38bdf8'
       : isMov
       ? '#f97316'
       : '#10b981';
@@ -2376,7 +2437,7 @@
     ctx.save();
     ctx.globalAlpha = Math.max(0, truck.fadeOut);
 
-    if ((truck.phase === 'MOVING' || truck.phase === 'COMPLETION') && !isErr) {
+    if (isMovingNow && !isErr) {
       ctx.strokeStyle = bodyCol;
       ctx.globalAlpha = 0.45 * truck.fadeOut;
       ctx.lineWidth = 1.4;
@@ -2423,12 +2484,22 @@
       ctx.stroke();
     });
 
-    if (truck.waitingDir && !isDone) {
-      const ledCol = truck.waitingDir === 'OUT' ? '#c084fc' : '#38bdf8';
+    if ((truck.waitingDir || isHaltedAtCheckpoint) && !isDone) {
+      const ledCol = truck.waitingDir === 'OUT'
+        ? '#c084fc'
+        : truck.waitingDir === 'IN'
+        ? '#38bdf8'
+        : '#fbbf24';
+      const pulse = 0.65 + 0.35 * Math.sin(state.animTime * 9);
+      ctx.save();
+      ctx.globalAlpha = pulse * truck.fadeOut;
       ctx.fillStyle = ledCol;
+      ctx.shadowColor = ledCol;
+      ctx.shadowBlur = 8;
       ctx.beginPath();
-      ctx.arc(leftX + trailerW + cabW * 0.5, topY - 1.5, 2.8, 0, Math.PI * 2);
+      ctx.arc(leftX + trailerW + cabW * 0.5, topY - 2, 3.0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
 
     ctx.fillStyle = isErr ? '#fecaca' : isDone ? '#a7f3d0' : isMov ? '#fed7aa' : '#6ee7b7';
@@ -2458,11 +2529,10 @@
     ctx.stroke();
 
     const pills = [
-      { x: cw * 0.10, text: 'ANMELDEN (WARTET)', col: '#fca5a5', bg: 'rgba(127, 29, 29, 0.5)', border: '#ef4444' },
-      { x: cw * 0.42, text: 'MOVING', col: '#6ee7b7', bg: 'rgba(6, 78, 59, 0.5)', border: '#10b981' },
-      { x: cw * 0.62, text: 'TIMEOUT!', col: '#fca5a5', bg: 'rgba(127, 29, 29, 0.4)', border: 'rgba(239, 68, 68, 0.6)' },
-      { x: cw * 0.765, text: 'RECEIVED', col: '#bae6fd', bg: 'rgba(12, 74, 110, 0.55)', border: '#38bdf8' },
-      { x: cw * 0.92, text: 'COMPLETION ✓', col: '#6ee7b7', bg: 'rgba(6, 78, 59, 0.55)', border: '#34d399' },
+      { x: cw * 0.10, text: 'ANMELDEN (HALT)', col: '#fca5a5', bg: 'rgba(127, 29, 29, 0.5)', border: '#ef4444' },
+      { x: cw * 0.43, text: 'MOVING', col: '#fdba74', bg: 'rgba(124, 45, 18, 0.45)', border: '#f97316' },
+      { x: cw * 0.72, text: 'RECEIVED (HALT)', col: '#bae6fd', bg: 'rgba(12, 74, 110, 0.58)', border: '#38bdf8' },
+      { x: cw * 0.88, text: 'COMPLETION (HALT)', col: '#6ee7b7', bg: 'rgba(6, 78, 59, 0.58)', border: '#34d399' },
     ];
     pills.forEach((p) => {
       ctx.font = '800 9px "Segoe UI", system-ui, sans-serif';
@@ -2531,6 +2601,35 @@
       ctx.moveTo(scanX, rd.highwayTop); ctx.lineTo(scanX, rd.highwayTop + rd.highwayH);
       ctx.stroke();
     }
+    ctx.restore();
+
+    // COMPLETION Checkpoint Zone & Animated Exit Barrier!
+    const hasCompletionWait = state.trucks.some((t) => t.phase === 'COMPLETION');
+    const compOpen = state.completionGateTimer > 0;
+    ctx.save();
+    ctx.fillStyle = hasCompletionWait ? 'rgba(6, 95, 70, 0.30)' : 'rgba(6, 78, 59, 0.12)';
+    ctx.fillRect(rd.compX1, rd.highwayTop + 1, rd.compX2 - rd.compX1, rd.highwayH - 2);
+    ctx.strokeStyle = compOpen ? '#4ade80' : hasCompletionWait ? '#fbbf24' : '#34d399';
+    ctx.shadowColor = compOpen ? '#4ade80' : hasCompletionWait ? '#fbbf24' : '#34d399';
+    ctx.shadowBlur = hasCompletionWait || compOpen ? 14 : 5;
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(rd.compX1, rd.highwayTop - 2, rd.compX2 - rd.compX1, rd.highwayH + 4);
+    ctx.restore();
+
+    // Animated Completion Exit Barrier at compGateX
+    ctx.save();
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(rd.compGateX - 3, rd.highwayTop + rd.highwayH - 10, 6, 10);
+    ctx.translate(rd.compGateX, rd.highwayTop + rd.highwayH - 6);
+    ctx.rotate(compOpen ? -1.15 : 0);
+    ctx.strokeStyle = compOpen ? '#4ade80' : '#f59e0b';
+    ctx.shadowColor = compOpen ? '#4ade80' : '#f59e0b';
+    ctx.shadowBlur = 10;
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -(rd.highwayH - 8));
+    ctx.stroke();
     ctx.restore();
 
     const truckPosMap = {};
@@ -2936,19 +3035,78 @@
       const lh = kp.laneH;
       const sendJobs = key.queue.filter((j) => j.direction === 'OUT');
       const pollJobs = key.queue.filter((j) => j.direction === 'IN');
+      const maxCap = getMaxQueueCapacity();
+      const qRatio = Math.min(1, key.queue.length / maxCap);
+      const qFull = key.queue.length >= maxCap;
+      const qHigh = qRatio >= 0.75;
+
+      // Full-width visual Queue Capacity Fill Bar above the dual pipes (fills 0% -> 100% up to 30!)
+      const capBarY = kp.sendY - lh / 2 - 4;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      drawRoundedRect(kp.pipeLeftX + 6, capBarY, pipeW - 12, 3.5, 2);
+      ctx.fill();
+      if (qRatio > 0) {
+        const fillCol = qFull ? '#ef4444' : qHigh ? '#f59e0b' : '#38bdf8';
+        ctx.fillStyle = fillCol;
+        if (qFull) {
+          ctx.shadowColor = '#ef4444';
+          ctx.shadowBlur = 10;
+        }
+        drawRoundedRect(kp.pipeLeftX + 6, capBarY, Math.max(4, (pipeW - 12) * qRatio), 3.5, 2);
+        ctx.fill();
+      }
+      // Subtle 1/3 and 2/3 capacity ticks (e.g. 10 / 20 / 30)
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillRect(kp.pipeLeftX + 6 + (pipeW - 12) * 0.333, capBarY, 1, 3.5);
+      ctx.fillRect(kp.pipeLeftX + 6 + (pipeW - 12) * 0.666, capBarY, 1, 3.5);
+      ctx.restore();
 
       const drawLane = (jobs, centerY, isSend) => {
         const yTop = centerY - lh / 2;
         const accent = isSend ? '#a855f7' : '#38bdf8';
-        const congested = jobs.length >= 7;
+        const laneShareRatio = Math.min(1, jobs.length / Math.max(10, maxCap * 0.55));
+        const congested = qFull || qHigh || laneShareRatio >= 0.82;
 
         drawRoundedRect(kp.pipeLeftX, yTop, pipeW, lh, lh / 2);
-        ctx.fillStyle = congested
-          ? 'rgba(127, 29, 29, 0.30)'
+        ctx.fillStyle = qFull
+          ? 'rgba(127, 29, 29, 0.42)'
+          : congested
+          ? 'rgba(127, 29, 29, 0.28)'
           : isSend ? 'rgba(46, 16, 101, 0.32)' : 'rgba(12, 42, 74, 0.38)';
         ctx.fill();
-        ctx.lineWidth = congested ? 1.6 : 1.1;
-        ctx.strokeStyle = congested ? 'rgba(239, 68, 68, 0.8)' : isSend ? 'rgba(168, 85, 247, 0.5)' : 'rgba(56, 189, 248, 0.55)';
+
+        // Inner right-to-left visual fill glow inside the pipe proportional to queue fullness!
+        const visualFill = Math.max(laneShareRatio * 0.9, qRatio * (jobs.length > 0 ? 0.92 : 0.35));
+        if (visualFill > 0.04) {
+          ctx.save();
+          drawRoundedRect(kp.pipeLeftX + 1, yTop + 1, pipeW - 2, lh - 2, lh / 2);
+          ctx.clip();
+          const fillW = (pipeW - 2) * Math.min(1, visualFill);
+          const grad = ctx.createLinearGradient(kp.pipeRightX - fillW, 0, kp.pipeRightX, 0);
+          if (qFull) {
+            grad.addColorStop(0, 'rgba(239, 68, 68, 0.28)');
+            grad.addColorStop(1, 'rgba(239, 68, 68, 0.58)');
+          } else if (congested) {
+            grad.addColorStop(0, 'rgba(245, 158, 11, 0.16)');
+            grad.addColorStop(1, 'rgba(239, 68, 68, 0.38)');
+          } else {
+            grad.addColorStop(0, isSend ? 'rgba(168, 85, 247, 0.06)' : 'rgba(56, 189, 248, 0.06)');
+            grad.addColorStop(1, isSend ? 'rgba(168, 85, 247, 0.24)' : 'rgba(56, 189, 248, 0.24)');
+          }
+          ctx.fillStyle = grad;
+          ctx.fillRect(kp.pipeRightX - 1 - fillW, yTop + 1, fillW, lh - 2);
+          ctx.restore();
+        }
+
+        drawRoundedRect(kp.pipeLeftX, yTop, pipeW, lh, lh / 2);
+        ctx.lineWidth = qFull ? 2.1 : congested ? 1.6 : 1.1;
+        ctx.strokeStyle = qFull
+          ? (Math.sin(state.animTime * 12) > 0 ? '#ef4444' : '#fca5a5')
+          : congested
+          ? 'rgba(239, 68, 68, 0.8)'
+          : isSend ? 'rgba(168, 85, 247, 0.5)' : 'rgba(56, 189, 248, 0.55)';
         ctx.stroke();
 
         ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
@@ -2957,16 +3115,29 @@
         ctx.fillText(
           isSend ? `↑ VERSAND (${jobs.length}) →` : `← ↓ DIWASS-POLL (${jobs.length})`,
           Math.round(kp.pipeLeftX + 10),
-          Math.round(isSend ? yTop - 5 : yTop + lh + 11)
+          Math.round(isSend ? yTop - 7 : yTop + lh + 11)
         );
 
-        const maxVis = Math.max(5, Math.floor((pipeW - 18) / 29));
-        const spacing = Math.min(31, (pipeW - 22) / Math.max(1, Math.min(jobs.length, maxVis)));
-        const visCount = Math.min(jobs.length, maxVis);
+        // Dense wall-to-wall token packing: shows up to full maxCap (30+) visibly stuffed across the pipe!
+        const usableW = Math.max(80, pipeW - 28);
+        const visCount = Math.min(jobs.length, maxCap);
+        const naturalStep = 26;
+        let spacing = 0;
+        if (visCount > 1) {
+          if ((visCount - 1) * naturalStep <= usableW) {
+            spacing = qHigh && visCount >= 6
+              ? Math.min(34, usableW / (visCount - 1))
+              : naturalStep;
+          } else {
+            spacing = usableW / (visCount - 1);
+          }
+        }
+        const dense = visCount > 1 && spacing < 18.5;
 
-        for (let i = 0; i < visCount; i++) {
+        // Draw back-to-front so front-most tokens (closest to gateway) stay cleanly on top & clickable!
+        for (let i = visCount - 1; i >= 0; i--) {
           const job = jobs[i];
-          const tx = kp.pipeRightX - 16 - i * spacing;
+          const tx = kp.pipeRightX - 15 - i * spacing;
           const ty = centerY;
           const pct = Math.max(0, Math.min(1, job.timeout / job.maxTimeout));
           const urgent = pct < 0.3;
@@ -2977,12 +3148,17 @@
           ctx.save();
           if (held) ctx.globalAlpha = 0.45;
           const mult = job.multiplier || (job.participants ? job.participants.length : 2);
-          drawDocToken(tx, ty, job.type, isHover ? 9.5 : 7.8, {
+          const tokenSize = isHover ? 9.5 : dense ? 6.4 : 7.8;
+          const showDetail = !dense || i < 4 || isHover;
+          drawDocToken(tx, ty, job.type, tokenSize, {
             urgent, pinned: job.pinned, bloat, hover: isHover,
-            isUpdate: job.isUpdate, showKindBadge: true, multiplier: mult, label: job.operatorId,
+            isUpdate: job.isUpdate,
+            showKindBadge: showDetail,
+            multiplier: showDetail ? mult : 0,
+            label: showDetail ? job.operatorId : '',
           });
 
-          const bw = 16;
+          const bw = dense ? 11 : 16;
           ctx.fillStyle = 'rgba(0,0,0,0.6)';
           ctx.fillRect(tx - bw / 2, ty + lh * 0.38, bw, 2.5);
           ctx.fillStyle = pct < 0.3 ? '#ef4444' : pct < 0.6 ? '#f59e0b' : accent;
@@ -2997,12 +3173,13 @@
 
           tokenPosMap[job.docId] = { x: tx, y: ty };
 
+          const hitW = dense ? Math.max(12, spacing + 2) : 26;
           layout.hitTargets.push({
             kind: 'job',
             keyId: key.id,
             jobId: job.id,
             docId: job.docId,
-            x: tx - 13, y: ty - lh / 2, w: 26, h: lh,
+            x: tx - hitW / 2, y: ty - lh / 2, w: hitW, h: lh,
             tooltip: `<strong>${job.docId}</strong> · ${job.isUpdate ? '<span style="color:#38bdf8">↻ UPDATE</span>' : '<span style="color:#4ade80">+ NEU</span>'}${phaseInfo}<br>Beteiligte: <strong>×${mult} (${compLabel}, ×${compMult.toFixed(2)} Dauer)</strong> · OP-${job.operatorId}${bloat > 1.05 ? ` · 🐘×${bloat.toFixed(1)}` : ''}<br>Timeout: <strong>${Math.ceil(job.timeout)}s</strong><br><span style="color:#38bdf8">Linksklick: Vorziehen 📌</span> · <span style="color:#fca5a5">Rechtsklick: Drop (-${DOC_DROP_SLA_PENALTY}% SLA)</span>`,
           });
         }
@@ -3024,9 +3201,6 @@
       const willTimeout = !!(call && call.duration > call.actionTimeoutSec);
       const dirColor = !call ? '#f59e0b' : call.direction === 'OUT' ? '#c084fc' : '#38bdf8';
       const isGateHover = hoveredTarget && hoveredTarget.kind === 'gate' && hoveredTarget.keyId === key.id;
-      const maxCap = getMaxQueueCapacity();
-      const qFull = key.queue.length >= maxCap;
-      const qHigh = key.queue.length >= Math.floor(maxCap * 0.78);
 
       // Total queue capacity counter above the dual pipes
       ctx.font = '700 10px "Segoe UI", system-ui, sans-serif';
@@ -3037,7 +3211,7 @@
           ? `🚨 VOLL ${key.queue.length}/${maxCap} · OVERFLOW IN ${Math.max(0.1, 4 - (key.overflowTimer || 0)).toFixed(1)}s!`
           : `KAPAZITÄT: ${key.queue.length}/${maxCap}`,
         Math.round(kp.pipeRightX),
-        Math.round(kp.sendY - lh / 2 - 5)
+        Math.round(kp.sendY - lh / 2 - 7)
       );
 
       ctx.save();
